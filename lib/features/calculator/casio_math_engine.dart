@@ -359,7 +359,9 @@ class MathDocument {
       if (pn != null &&
           pn.type == MathNodeType.frac &&
           walk.slotName == 'den') {
-        setCursor(pn.num!.id, cursor.index);
+        final int targetIdx =
+            walk.items.isEmpty ? pn.num!.items.length : cursor.index;
+        setCursor(pn.num!.id, targetIdx);
         return true;
       }
       final loc = _findRowContainingNode(walk.parentNodeId!);
@@ -369,15 +371,26 @@ class MathDocument {
   }
 
   bool moveDown() {
+    // Prefer jumping straight from numerator (including nested pow inside numerator)
+    // down to the enclosing fraction denominator.
     MathRow? walk = _rowsById[cursor.rowId];
     while (walk != null && walk.parentNodeId != null) {
       final pn = _nodesById[walk.parentNodeId!];
       if (pn != null &&
           pn.type == MathNodeType.frac &&
           walk.slotName == 'num') {
-        setCursor(pn.den!.id, cursor.index);
+        final int targetIdx = pn.den!.items.isEmpty ? 0 : cursor.index;
+        setCursor(pn.den!.id, targetIdx);
         return true;
       }
+      final loc = _findRowContainingNode(walk.parentNodeId!);
+      walk = loc?.row;
+    }
+
+    // Outside any fraction numerator: exit enclosing pow / pow10 back to its row.
+    walk = _rowsById[cursor.rowId];
+    while (walk != null && walk.parentNodeId != null) {
+      final pn = _nodesById[walk.parentNodeId!];
       if (pn != null &&
           (pn.type == MathNodeType.pow || pn.type == MathNodeType.pow10)) {
         final loc = _findRowContainingNode(pn.id);
@@ -766,7 +779,7 @@ class CasioMathEvaluator {
 
       parsePower = () {
         double base = parsePostfix();
-        if (peek()?.type == _TokType.op && peek()!.text == '^') {
+        while (peek()?.type == _TokType.op && peek()!.text == '^') {
           next();
           final exp = parseUnary();
           base = math.pow(base, exp).toDouble();

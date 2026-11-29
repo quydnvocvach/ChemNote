@@ -1874,6 +1874,87 @@ void main() {
       recorder.endRecording().dispose();
     });
   });
+
+  group('v3.8.12 quiet recent-image update & autosave stylus deferral', () {
+    test('AppState.addRecentImagePath(notify: false) updates list without rebuilding listeners and tracks stylus activity', () async {
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_quiet_recent_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      addTearDown(appState.dispose);
+      await appState.loadAll();
+
+      int notifyCount = 0;
+      void listener() => notifyCount++;
+      appState.addListener(listener);
+      addTearDown(() => appState.removeListener(listener));
+
+      appState.addRecentImagePath('/tmp/sample_a.png', notify: false);
+      expect(appState.recentImagePaths, ['/tmp/sample_a.png']);
+      expect(notifyCount, 0);
+
+      appState.setStylusDrawingActive(true);
+      expect(appState.isStylusDrawingActive, isTrue);
+      appState.setStylusDrawingActive(false);
+      expect(appState.isStylusDrawingActive, isFalse);
+    });
+
+    test('MathDocument exponent inside fraction stays superscript, navigates cleanly & evaluates accurately', () {
+      final doc = MathDocument();
+      doc.insertFraction();
+      doc.insertChar('2');
+      doc.insertPowerEmpty();
+      doc.insertChar('3');
+
+      // Pressing down from numerator's pow.exp moves straight into the denominator
+      expect(doc.moveDown(), isTrue);
+      doc.insertChar('2');
+      expect(doc.toEvalString(), '((2^(3))/(2))');
+      expect(CasioMathEvaluator.evaluate(doc.toEvalString()), closeTo(4.0, 1e-9));
+
+      // Backspace out the '2' so denominator is empty, then moveUp returns to end of numerator
+      doc.backspace();
+      expect(doc.moveUp(), isTrue);
+      final fracNode = doc.rootRow.items.first;
+      expect(doc.cursor.rowId, fracNode.num!.id);
+      expect(doc.cursor.index, fracNode.num!.items.length);
+
+      // Scientific ×10^ inside both numerator and denominator
+      final sciDoc = MathDocument();
+      sciDoc.insertFraction();
+      sciDoc.insertChar('1');
+      sciDoc.insertChar('.');
+      sciDoc.insertChar('4');
+      sciDoc.insertPow10();
+      sciDoc.insertChar('−', evalText: '-');
+      sciDoc.insertChar('3');
+      expect(sciDoc.moveDown(), isTrue);
+      sciDoc.insertChar('2');
+      sciDoc.insertPow10();
+      sciDoc.insertChar('−', evalText: '-');
+      sciDoc.insertChar('2');
+      expect(
+        CasioMathEvaluator.evaluate(sciDoc.toEvalString()),
+        closeTo(0.07, 1e-12),
+      );
+
+      // Root-level pow (outside any fraction) still exits to rootRow on moveDown
+      final rootDoc = MathDocument();
+      rootDoc.insertChar('2');
+      rootDoc.insertPowerEmpty();
+      rootDoc.insertChar('3');
+      expect(rootDoc.moveDown(), isTrue);
+      expect(rootDoc.cursor.rowId, rootDoc.rootRow.id);
+      expect(rootDoc.cursor.index, rootDoc.rootRow.items.length);
+
+      // Chained power expression evaluates cleanly
+      expect(CasioMathEvaluator.evaluate('(2^2)^3'), closeTo(64.0, 1e-9));
+    });
+  });
 }
 
 class _MidUploadEditDriveService extends GoogleDriveService {

@@ -473,7 +473,7 @@ class AppState extends ChangeNotifier {
         '${hex8(h4)}${hex8(h5)}${hex8(h6)}${hex8(h7)}';
   }
 
-  void addRecentImagePath(String path) {
+  void addRecentImagePath(String path, {bool notify = true}) {
     final trimmed = path.trim();
     if (trimmed.isEmpty) return;
     _recentImagePaths = [
@@ -483,7 +483,9 @@ class AppState extends ChangeNotifier {
     if (_recentImagePaths.length > 12) {
       _recentImagePaths = _recentImagePaths.sublist(0, 12);
     }
-    notifyListeners();
+    if (notify) {
+      notifyListeners();
+    }
   }
 
   void setVerticalContinuousScroll(bool value) {
@@ -1549,10 +1551,12 @@ class AppState extends ChangeNotifier {
   }
 
   bool _isStylusDrawingActive = false;
+  int _lastStylusActivityMs = 0;
   bool get isStylusDrawingActive => _isStylusDrawingActive;
 
   void setStylusDrawingActive(bool active) {
     _isStylusDrawingActive = active;
+    _lastStylusActivityMs = DateTime.now().millisecondsSinceEpoch;
   }
 
   Future<void> updatePage(
@@ -1591,7 +1595,7 @@ class AppState extends ChangeNotifier {
 
   void _scheduleDebouncedNotebookSave(
     Notebook notebook, {
-    Duration delay = const Duration(milliseconds: 1500),
+    Duration delay = const Duration(milliseconds: 2800),
     bool triggerSync = true,
   }) {
     _pendingSaveNotebooks[notebook.id] = notebook;
@@ -1602,12 +1606,15 @@ class AppState extends ChangeNotifier {
     _pendingSaveTimers[notebook.id] = Timer(
       delay,
       () {
-        if (_isStylusDrawingActive) {
+        final bool recentlyWrote = _lastStylusActivityMs > 0 &&
+            (DateTime.now().millisecondsSinceEpoch - _lastStylusActivityMs) <
+                1500;
+        if (_isStylusDrawingActive || recentlyWrote) {
           final latest = _pendingSaveNotebooks[notebook.id];
           if (latest != null) {
             _scheduleDebouncedNotebookSave(
               latest,
-              delay: delay,
+              delay: const Duration(milliseconds: 1500),
               triggerSync: _pendingSaveTriggerSync.contains(notebook.id),
             );
           }

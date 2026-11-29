@@ -361,6 +361,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   final Set<String> _loadingPdfPaths = {};
   final Map<String, ui.Image> _elementImageCache = {};
   final Set<String> _loadingElementImagePaths = {};
+  List<DeviceRecentImage> _cachedDeviceRecentImages = const [];
   bool _isBusyPdf = false;
 
   // Audio Note Recording & Synced Stroke Replay state
@@ -3052,6 +3053,44 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _insertTextFromChemistryHub(page, symbol);
   }
 
+  /// Resolves the exact page currently centered in the viewport from live transform state.
+  ({NotePage page, int index}) _resolveVisiblePage(Notebook notebook) {
+    if (notebook.pages.isEmpty) {
+      throw StateError('Notebook has no pages');
+    }
+    if (notebook.pages.length == 1 ||
+        notebook.isWhiteboard ||
+        notebook.pages.first.isInfiniteWhiteboard ||
+        !_appStateRef.verticalContinuousScroll ||
+        _editorViewportSize.height <= 0) {
+      final int idx = _currentPageIndex.clamp(0, notebook.pages.length - 1);
+      return (page: notebook.pages[idx], index: idx);
+    }
+    _ensureVerticalLayoutCache(notebook);
+    final m = _transformController.value;
+    final double scale = m.getMaxScaleOnAxis().clamp(0.35, 4.0);
+    final double ty = m.getTranslation().y;
+    final double centerContentY = (-ty + _editorViewportSize.height * 0.45) / scale;
+    int visibleIdx = 0;
+    if (_cachedPageTops.length > 1) {
+      int lo = 0;
+      int hi = _cachedPageTops.length - 1;
+      while (lo < hi) {
+        final mid = (lo + hi + 1) >> 1;
+        if (_cachedPageTops[mid] < centerContentY) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      visibleIdx = lo.clamp(0, notebook.pages.length - 1);
+    }
+    if (visibleIdx != _currentPageIndex) {
+      _syncCurrentPageIndex(visibleIdx);
+    }
+    return (page: notebook.pages[visibleIdx], index: visibleIdx);
+  }
+
   /// Computes the local `(x, y)` coordinates on [page] (at [pageIdx])
   /// corresponding to the center of the currently visible editor viewport!
   Offset _visibleCenterOnPage(NotePage page, int pageIdx) {
@@ -3181,7 +3220,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
     _ensureElementImageLoaded(savedPath);
     if (!mounted) return;
-    context.read<AppState>().addRecentImagePath(savedPath);
+    context.read<AppState>().addRecentImagePath(savedPath, notify: false);
     double w = 280.0;
     double h = 220.0;
     if (decoded != null && decoded.width > 0 && decoded.height > 0) {
@@ -3198,9 +3237,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       }
     }
     final liveNb = _getNotebook(context, listen: false);
-    final livePage =
-        liveNb?.pages.where((p) => p.id == page.id).firstOrNull ?? page;
-    final center = _visibleCenterOnPage(livePage, _currentPageIndex);
+    final resolved = (liveNb != null && liveNb.pages.isNotEmpty)
+        ? _resolveVisiblePage(liveNb)
+        : (page: page, index: _currentPageIndex);
+    final livePage = resolved.page;
+    final center = _visibleCenterOnPage(livePage, resolved.index);
     final imgEl = ImageElement(
       id: _uuid.v4(),
       x: (center.dx - w * 0.5).clamp(16.0, 5600.0),
@@ -3211,42 +3252,42 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       filePath: savedPath,
       zIndex: DateTime.now().millisecondsSinceEpoch,
     );
+    _activeTool = EditorTool.image;
+    _selectedImageId = imgEl.id;
+    _croppingImageId = null;
+    _cropDraftNotifier.value = null;
+    _selectedTextId = null;
+    _selectedStencilId = null;
     await _commitPage(
       livePage.copyWith(imageElements: [...livePage.imageElements, imgEl]),
       undoSnapshot: livePage,
     );
-    if (mounted) {
-      setState(() {
-        _activeTool = EditorTool.image;
-        _selectedImageId = imgEl.id;
-        _selectedTextId = null;
-        _selectedStencilId = null;
-      });
-    }
   }
 
   void _handleImageToolButtonTap(NotePage page) {
     _commitActiveTextEdit();
+    final liveNb = _getNotebook(context, listen: false);
+    final targetPage = (liveNb != null && liveNb.pages.isNotEmpty)
+        ? _resolveVisiblePage(liveNb).page
+        : page;
     if (_activeTool != EditorTool.image) {
       setState(() {
         _activeTool = EditorTool.image;
         _lassoController.clear();
       });
-      if (page.imageElements.isEmpty) {
-        _showImageInsertOptions(page);
+      if (targetPage.imageElements.isEmpty) {
+        _showImageInsertOptions(targetPage);
       }
     } else {
-      _showImageInsertOptions(page);
+      _showImageInsertOptions(targetPage);
     }
   }
 
-  Future<void> _showImageInsertOptions(NotePage page) async {
-    final appState = context.read<AppState>();
-    final deviceRecents =
-        await HardwareService.instance.getDeviceRecentImages(limit: 24);
-    if (!mounted) return;
-
-    // Build unified list of up to 24 items (device MediaStore photos first, then local recents)
+  List<({String thumbPath, DeviceRecentImage? deviceItem, String? localPath})>
+      _buildRecentImageGridItems(
+    List<DeviceRecentImage> deviceRecents,
+    AppState appState,
+  ) {
     final gridItems =
         <({String thumbPath, DeviceRecentImage? deviceItem, String? localPath})>[
       for (final d in deviceRecents)
@@ -3258,6 +3299,53 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         gridItems.add((thumbPath: p, deviceItem: null, localPath: p));
       }
     }
+    return gridItems;
+  }
+
+  Future<void> _showImageInsertOptions(NotePage page) async {
+    final appState = context.read<AppState>();
+    final liveNb = _getNotebook(context, listen: false);
+    final targetPage = (liveNb != null && liveNb.pages.isNotEmpty)
+        ? _resolveVisiblePage(liveNb).page
+        : page;
+
+    // Suspend native palm shield while picker bottom sheet is open so finger
+    // taps on thumbnails never get dropped right after writing with M-Pencil 3.
+    unawaited(
+      HardwareService.instance.setEditorPalmShield(
+        enabled: false,
+        stylusPanMode: false,
+      ),
+    );
+
+    final initialItems = _buildRecentImageGridItems(
+      _cachedDeviceRecentImages,
+      appState,
+    );
+    final itemsNotifier = ValueNotifier<
+        List<
+            ({
+              String thumbPath,
+              DeviceRecentImage? deviceItem,
+              String? localPath,
+            })>>(initialItems);
+    final loadingNotifier =
+        ValueNotifier<bool>(_cachedDeviceRecentImages.isEmpty);
+    bool sheetClosed = false;
+
+    unawaited(
+      HardwareService.instance.getDeviceRecentImages(limit: 24).then((fresh) {
+        _cachedDeviceRecentImages = fresh;
+        if (!sheetClosed && mounted) {
+          itemsNotifier.value = _buildRecentImageGridItems(fresh, appState);
+          loadingNotifier.value = false;
+        }
+      }).catchError((_) {
+        if (!sheetClosed && mounted) {
+          loadingNotifier.value = false;
+        }
+      }),
+    );
 
     final mq = MediaQuery.of(context);
     final double sheetMaxWidth = math.min(mq.size.width * 0.90, 920.0);
@@ -3287,6 +3375,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               : theme.colorScheme.primaryContainer.withAlpha(150);
           final Color badgeFg =
               isDark ? Colors.white70 : theme.colorScheme.onPrimaryContainer;
+          bool hasPopped = false;
+
+          void popWithSelection(Object value) {
+            if (hasPopped || !ctx.mounted) return;
+            hasPopped = true;
+            Navigator.pop(ctx, value);
+          }
 
           Future<void> openPreview(
             ({
@@ -3296,61 +3391,17 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             }) item,
           ) async {
             final shouldInsert = await _showRecentImagePreviewDialog(ctx, item);
-            if (shouldInsert && ctx.mounted) {
-              Navigator.pop(ctx, item);
+            if (shouldInsert) {
+              popWithSelection(item);
             }
           }
-
-          final Widget headerText = Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'Ảnh gần đây',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-                  ),
-                  if (gridItems.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badgeBg,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: Text(
-                        '${gridItems.length} ảnh',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: badgeFg,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Chạm để chèn ngay • Nhấn kính lúp hoặc giữ để xem rõ trước',
-                style: TextStyle(fontSize: 11.5, color: mutedColor),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          );
 
           final Widget actionButtons = Wrap(
             spacing: 8,
             runSpacing: 6,
             children: [
               OutlinedButton.icon(
-                onPressed: () => Navigator.pop(ctx, 'camera'),
+                onPressed: () => popWithSelection('camera'),
                 icon: const Icon(Icons.camera_alt_outlined, size: 17),
                 label: const Text('Chụp ảnh'),
                 style: OutlinedButton.styleFrom(
@@ -3366,7 +3417,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 ),
               ),
               FilledButton.tonalIcon(
-                onPressed: () => Navigator.pop(ctx, 'gallery'),
+                onPressed: () => popWithSelection('gallery'),
                 icon: const Icon(Icons.photo_library_outlined, size: 17),
                 label: const Text('Bộ sưu tập'),
                 style: FilledButton.styleFrom(
@@ -3384,127 +3435,204 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             ],
           );
 
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
-              child: Column(
+          return AnimatedBuilder(
+            animation: Listenable.merge([itemsNotifier, loadingNotifier]),
+            builder: (_, __) {
+              final gridItems = itemsNotifier.value;
+              final bool isLoading = loadingNotifier.value;
+
+              final Widget headerText = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (sheetMaxWidth >= 560)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(child: headerText),
-                        const SizedBox(width: 12),
-                        actionButtons,
-                      ],
-                    )
-                  else
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        headerText,
-                        const SizedBox(height: 10),
-                        actionButtons,
-                      ],
-                    ),
-                  const SizedBox(height: 12),
-                  if (gridItems.isNotEmpty)
-                    ConstrainedBox(
-                      constraints: BoxConstraints(maxHeight: gridMaxHeight),
-                      child: Scrollbar(
-                        controller: gridScrollController,
-                        thumbVisibility: gridItems.length > crossAxisCount * 2,
-                        child: GridView.builder(
-                          controller: gridScrollController,
-                          shrinkWrap: true,
-                          physics: const BouncingScrollPhysics(),
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: crossAxisCount,
-                            crossAxisSpacing: 10,
-                            mainAxisSpacing: 10,
-                            childAspectRatio: 1.32,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Ảnh gần đây',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (gridItems.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
                           ),
-                          itemCount: gridItems.length,
-                          itemBuilder: (c, i) {
-                            final item = gridItems[i];
-                            final thumbFile = File(item.thumbPath);
-                            return GestureDetector(
-                              onTap: () => Navigator.pop(ctx, item),
-                              onLongPress: () => openPreview(item),
-                              child: Container(
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(11),
-                                  border: Border.all(color: tileBorder),
+                          decoration: BoxDecoration(
+                            color: badgeBg,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Text(
+                            '${gridItems.length} ảnh',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: badgeFg,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Chạm để chèn ngay • Nhấn kính lúp hoặc giữ để xem rõ trước',
+                    style: TextStyle(fontSize: 11.5, color: mutedColor),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              );
+
+              return SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (sheetMaxWidth >= 560)
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(child: headerText),
+                            const SizedBox(width: 12),
+                            actionButtons,
+                          ],
+                        )
+                      else
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            headerText,
+                            const SizedBox(height: 10),
+                            actionButtons,
+                          ],
+                        ),
+                      const SizedBox(height: 12),
+                      if (gridItems.isNotEmpty)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: gridMaxHeight),
+                          child: Scrollbar(
+                            controller: gridScrollController,
+                            thumbVisibility:
+                                gridItems.length > crossAxisCount * 2,
+                            child: GridView.builder(
+                              controller: gridScrollController,
+                              shrinkWrap: true,
+                              physics: const BouncingScrollPhysics(),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: crossAxisCount,
+                                crossAxisSpacing: 10,
+                                mainAxisSpacing: 10,
+                                childAspectRatio: 1.32,
+                              ),
+                              itemCount: gridItems.length,
+                              itemBuilder: (c, i) {
+                                final item = gridItems[i];
+                                return Material(
                                   color: tileBg,
-                                ),
-                                child: Stack(
-                                  fit: StackFit.expand,
-                                  children: [
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: thumbFile.existsSync()
-                                          ? Image.file(
-                                              thumbFile,
-                                              fit: BoxFit.cover,
-                                              cacheWidth: 480,
-                                            )
-                                          : Icon(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(11),
+                                    side: BorderSide(color: tileBorder),
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: () => popWithSelection(item),
+                                    onLongPress: () => openPreview(item),
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        if (item.thumbPath.isNotEmpty)
+                                          Image.file(
+                                            File(item.thumbPath),
+                                            fit: BoxFit.cover,
+                                            cacheWidth: 320,
+                                            gaplessPlayback: true,
+                                            errorBuilder: (_, __, ___) => Icon(
                                               Icons.image_outlined,
                                               color: mutedColor,
                                             ),
-                                    ),
-                                    Positioned(
-                                      top: 6,
-                                      right: 6,
-                                      child: Material(
-                                        color: const Color(0xB814171F),
-                                        shape: const CircleBorder(),
-                                        child: InkWell(
-                                          customBorder: const CircleBorder(),
-                                          onTap: () => openPreview(item),
-                                          child: const SizedBox(
-                                            width: 28,
-                                            height: 28,
-                                            child: Icon(
-                                              Icons.zoom_in_rounded,
-                                              size: 16,
-                                              color: Colors.white,
+                                          )
+                                        else
+                                          Icon(
+                                            Icons.image_outlined,
+                                            color: mutedColor,
+                                          ),
+                                        Positioned(
+                                          top: 6,
+                                          right: 6,
+                                          child: Material(
+                                            color: const Color(0xB814171F),
+                                            shape: const CircleBorder(),
+                                            child: InkWell(
+                                              customBorder: const CircleBorder(),
+                                              onTap: () => openPreview(item),
+                                              child: const SizedBox(
+                                                width: 28,
+                                                height: 28,
+                                                child: Icon(
+                                                  Icons.zoom_in_rounded,
+                                                  size: 16,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
+                                      ],
                                     ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        )
+                      else if (isLoading)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 28),
+                          child: Center(
+                            child: SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(strokeWidth: 2.2),
+                            ),
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: Center(
+                            child: Text(
+                              'Chưa có ảnh gần đây. Chọn Chụp ảnh hoặc Bộ sưu tập ở góc trên.',
+                              style: TextStyle(fontSize: 13, color: mutedColor),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
                         ),
-                      ),
-                    )
-                  else
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      child: Center(
-                        child: Text(
-                          'Chưa có ảnh gần đây. Chọn Chụp ảnh hoặc Bộ sưu tập ở góc trên.',
-                          style: TextStyle(fontSize: 13, color: mutedColor),
-                          textAlign: TextAlign.center,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+                    ],
+                  ),
+                ),
+              );
+            },
           );
         },
       );
     } finally {
+      sheetClosed = true;
       gridScrollController.dispose();
+      itemsNotifier.dispose();
+      loadingNotifier.dispose();
+      _lastNativePalmShieldEnabled = null;
+      if (mounted) {
+        _syncNativePalmShieldIfChanged(_appStateRef);
+      }
     }
     if (selected == null || !mounted) return;
 
@@ -3526,10 +3654,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 ? selected.deviceItem!.filePath
                 : selected.deviceItem!.thumbPath);
         if (mounted && finalPath.isNotEmpty) {
-          await _insertSavedImagePath(page, finalPath);
+          await _insertSavedImagePath(targetPage, finalPath);
         }
       } else if (selected.localPath != null) {
-        await _insertSavedImagePath(page, selected.localPath!);
+        await _insertSavedImagePath(targetPage, selected.localPath!);
       }
       return;
     }
@@ -3552,7 +3680,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         File(pickedPath),
         subfolder: 'images',
       );
-      await _insertSavedImagePath(page, savedPath);
+      await _insertSavedImagePath(targetPage, savedPath);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -8438,6 +8566,252 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         );
                       }(),
 
+                    // Huawei Notes-style Viewport Floating Pill for Selected Image & Inline Crop
+                    if ((_activeTool == EditorTool.image ||
+                            _activeTool == EditorTool.lasso) &&
+                        _selectedImageId != null)
+                      () {
+                        NotePage? ownerPage;
+                        ImageElement? selImg;
+                        if (!appState.verticalContinuousScroll &&
+                            !notebook.isWhiteboard &&
+                            !currentPage.isInfiniteWhiteboard) {
+                          for (final e in currentPage.imageElements) {
+                            if (e.id == _selectedImageId) {
+                              ownerPage = currentPage;
+                              selImg = e;
+                              break;
+                            }
+                          }
+                        } else {
+                          for (final p in notebook.pages) {
+                            for (final e in p.imageElements) {
+                              if (e.id == _selectedImageId) {
+                                ownerPage = p;
+                                selImg = e;
+                                break;
+                              }
+                            }
+                            if (selImg != null) break;
+                          }
+                        }
+                        if (ownerPage == null || selImg == null) {
+                          return const SizedBox.shrink();
+                        }
+                        final NotePage targetPage = ownerPage;
+                        final ImageElement targetImg = selImg;
+                        final bool isCroppingThis =
+                            _croppingImageId == targetImg.id;
+                        final Widget pillChild = Listener(
+                          onPointerDown: (e) =>
+                              _acquireOverlayPointer(e.pointer),
+                          onPointerUp: (e) =>
+                              _releaseOverlayPointer(e.pointer),
+                          onPointerCancel: (e) =>
+                              _releaseOverlayPointer(e.pointer),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () {},
+                            child: isCroppingThis
+                                ? _buildInlineCropPill(targetPage, targetImg)
+                                : ImageActionPill(
+                                    onCropRect: () {
+                                      setState(() {
+                                        _croppingImageId = targetImg.id;
+                                      });
+                                      _cropDraftNotifier.value = (
+                                        id: targetImg.id,
+                                        left: targetImg.cropLeft,
+                                        top: targetImg.cropTop,
+                                        right: targetImg.cropRight,
+                                        bottom: targetImg.cropBottom,
+                                      );
+                                    },
+                                    onCropFreehand: () => _openImageCrop(
+                                      targetPage,
+                                      targetImg,
+                                      ImageCropMode.freehand,
+                                    ),
+                                    onCopy: () {
+                                      _copiedImageClipboard =
+                                          targetImg.copyWith(
+                                        freehandClipPath:
+                                            List<StrokePoint>.from(
+                                          targetImg.freehandClipPath,
+                                        ),
+                                      );
+                                      _cropDraftNotifier.value = null;
+                                      setState(() {
+                                        _selectedImageId = null;
+                                        _croppingImageId = null;
+                                        _imagePasteMenuVisible = false;
+                                        _imagePastePagePos = null;
+                                        _imagePastePageId = null;
+                                        _imagePasteViewportPos = null;
+                                      });
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          const SnackBar(
+                                            duration:
+                                                Duration(milliseconds: 1800),
+                                            content: Text(
+                                              'Đã sao chép ảnh — nhấn giữ trên trang để dán',
+                                            ),
+                                          ),
+                                        );
+                                    },
+                                    onCut: () {
+                                      _copiedImageClipboard =
+                                          targetImg.copyWith(
+                                        freehandClipPath:
+                                            List<StrokePoint>.from(
+                                          targetImg.freehandClipPath,
+                                        ),
+                                      );
+                                      _lassoController.clear();
+                                      _selectedImageId = null;
+                                      _croppingImageId = null;
+                                      _cropDraftNotifier.value = null;
+                                      _imagePasteMenuVisible = false;
+                                      _imagePastePagePos = null;
+                                      _imagePastePageId = null;
+                                      _imagePasteViewportPos = null;
+                                      final updated = targetPage.imageElements
+                                          .where((e) => e.id != targetImg.id)
+                                          .toList();
+                                      _commitPage(
+                                        targetPage.copyWith(
+                                          imageElements: updated,
+                                        ),
+                                        undoSnapshot: targetPage,
+                                      );
+                                      ScaffoldMessenger.of(context)
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          const SnackBar(
+                                            duration:
+                                                Duration(milliseconds: 1800),
+                                            content: Text(
+                                              'Đã cắt ảnh — nhấn giữ trên trang để dán',
+                                            ),
+                                          ),
+                                        );
+                                    },
+                                    onAddToStickers: () {
+                                      context
+                                          .read<AppState>()
+                                          .addCustomSticker(
+                                            targetImg.filePath,
+                                          );
+                                    },
+                                    onDelete: () {
+                                      _selectedImageId = null;
+                                      _croppingImageId = null;
+                                      _cropDraftNotifier.value = null;
+                                      final updated = targetPage.imageElements
+                                          .where((e) => e.id != targetImg.id)
+                                          .toList();
+                                      _commitPage(
+                                        targetPage.copyWith(
+                                          imageElements: updated,
+                                        ),
+                                        undoSnapshot: targetPage,
+                                      );
+                                    },
+                                  ),
+                          ),
+                        );
+
+                        return Positioned.fill(
+                          child: AnimatedBuilder(
+                            animation: Listenable.merge([
+                              _transformController,
+                              _whiteboardTransformController,
+                              _imageDragNotifier,
+                            ]),
+                            child: pillChild,
+                            builder: (_, child) {
+                              final drag = _imageDragNotifier.value;
+                              final bool draggingThis =
+                                  drag != null && drag.id == targetImg.id;
+                              final double imgX =
+                                  draggingThis ? drag.x : targetImg.x;
+                              final double imgY =
+                                  draggingThis ? drag.y : targetImg.y;
+                              final double imgW =
+                                  draggingThis ? drag.w : targetImg.width;
+                              final double imgH =
+                                  draggingThis ? drag.h : targetImg.height;
+
+                              double anchorCenterX = imgX + imgW * 0.5;
+                              double anchorTopY = imgY;
+                              double anchorBottomY = imgY + imgH;
+
+                              if (isCroppingThis) {
+                                final oldSpanX = math.max(
+                                  0.01,
+                                  targetImg.cropRight - targetImg.cropLeft,
+                                );
+                                final oldSpanY = math.max(
+                                  0.01,
+                                  targetImg.cropBottom - targetImg.cropTop,
+                                );
+                                final fullW = imgW / oldSpanX;
+                                final fullH = imgH / oldSpanY;
+                                final fullX = imgX - targetImg.cropLeft * fullW;
+                                final fullY = imgY - targetImg.cropTop * fullH;
+                                anchorCenterX = fullX + fullW * 0.5;
+                                anchorTopY = fullY;
+                                anchorBottomY = fullY + fullH;
+                              }
+
+                              final Offset? vpTop = _pagePointToViewport(
+                                notebook,
+                                targetPage,
+                                Offset(anchorCenterX, anchorTopY),
+                                appState,
+                                vpSize,
+                              );
+                              final Offset? vpBottom = _pagePointToViewport(
+                                notebook,
+                                targetPage,
+                                Offset(anchorCenterX, anchorBottomY),
+                                appState,
+                                vpSize,
+                              );
+                              if (vpTop == null ||
+                                  vpBottom == null ||
+                                  vpBottom.dy < -24.0 ||
+                                  vpTop.dy > vpSize.height + 24.0) {
+                                return const SizedBox.shrink();
+                              }
+
+                              const double estH = 48.0;
+                              final double gap = isCroppingThis ? 18.0 : 16.0;
+                              double pillTop = vpTop.dy - estH - gap;
+                              if (pillTop < 10.0) {
+                                pillTop = vpBottom.dy + gap;
+                              }
+                              final double maxTop = math.max(
+                                10.0,
+                                vpSize.height - estH - 12.0,
+                              );
+                              pillTop = pillTop.clamp(10.0, maxTop).toDouble();
+
+                              return CustomSingleChildLayout(
+                                delegate: _CenteredOverlayPillDelegate(
+                                  targetCenterX: vpTop.dx,
+                                  targetTop: pillTop,
+                                  minMargin: 12.0,
+                                ),
+                                child: child!,
+                              );
+                            },
+                          ),
+                        );
+                      }(),
+
                     // Busy PDF overlay
                     if (_isBusyPdf)
                       Positioned.fill(
@@ -9076,218 +9450,6 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 context.read<AppState>().readOnlyMode,
               ),
 
-            // 6-Button Floating Image Action Pill (Direct sibling in outer Stack so hit-testing works 100%!)
-            if ((_activeTool == EditorTool.image ||
-                    _activeTool == EditorTool.lasso) &&
-                _selectedImageId != null)
-              ...() {
-                ImageElement? selImg;
-                for (final e in page.imageElements) {
-                  if (e.id == _selectedImageId) {
-                    selImg = e;
-                    break;
-                  }
-                }
-                if (selImg == null) return const <Widget>[];
-                final targetImg = selImg;
-                return <Widget>[
-                  Positioned.fill(
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([
-                        _imageDragNotifier,
-                        _cropDraftNotifier,
-                      ]),
-                      builder: (_, __) {
-                        final drag = _imageDragNotifier.value;
-                        final bool draggingThis =
-                            drag != null && drag.id == targetImg.id;
-                        final double imgX =
-                            draggingThis ? drag.x : targetImg.x;
-                        final double imgY =
-                            draggingThis ? drag.y : targetImg.y;
-                        final double imgW =
-                            draggingThis ? drag.w : targetImg.width;
-                        final double imgH =
-                            draggingThis ? drag.h : targetImg.height;
-                        final bool isCroppingThis =
-                            _croppingImageId == targetImg.id;
-
-                        double anchorCenterX = imgX + imgW * 0.5;
-                        double anchorTopY = imgY;
-                        double anchorBottomY = imgY + imgH;
-
-                        if (isCroppingThis) {
-                          final draft = _cropDraftNotifier.value;
-                          final oldSpanX = math.max(
-                            0.01,
-                            targetImg.cropRight - targetImg.cropLeft,
-                          );
-                          final oldSpanY = math.max(
-                            0.01,
-                            targetImg.cropBottom - targetImg.cropTop,
-                          );
-                          final fullW = imgW / oldSpanX;
-                          final fullH = imgH / oldSpanY;
-                          final fullX = imgX - targetImg.cropLeft * fullW;
-                          final fullY = imgY - targetImg.cropTop * fullH;
-                          final double cl =
-                              (draft != null && draft.id == targetImg.id)
-                                  ? draft.left
-                                  : targetImg.cropLeft;
-                          final double ct =
-                              (draft != null && draft.id == targetImg.id)
-                                  ? draft.top
-                                  : targetImg.cropTop;
-                          final double cr =
-                              (draft != null && draft.id == targetImg.id)
-                                  ? draft.right
-                                  : targetImg.cropRight;
-                          final double cb =
-                              (draft != null && draft.id == targetImg.id)
-                                  ? draft.bottom
-                                  : targetImg.cropBottom;
-                          final double cropLeftX = fullX + cl * fullW;
-                          final double cropRightX = fullX + cr * fullW;
-                          anchorCenterX = (cropLeftX + cropRightX) * 0.5;
-                          anchorTopY = fullY + ct * fullH;
-                          anchorBottomY = fullY + cb * fullH;
-                        }
-
-                        double desiredTop = anchorTopY - 56.0;
-                        if (desiredTop < 8.0) {
-                          desiredTop =
-                              anchorBottomY + (isCroppingThis ? 20.0 : 34.0);
-                        }
-
-                        return CustomSingleChildLayout(
-                          delegate: _CenteredOverlayPillDelegate(
-                            targetCenterX: anchorCenterX,
-                            targetTop: desiredTop,
-                            minMargin: 8.0,
-                          ),
-                          child: Listener(
-                            onPointerDown: (e) =>
-                                _acquireOverlayPointer(e.pointer),
-                            onPointerUp: (e) =>
-                                _releaseOverlayPointer(e.pointer),
-                            onPointerCancel: (e) =>
-                                _releaseOverlayPointer(e.pointer),
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () {},
-                              child: isCroppingThis
-                                  ? _buildInlineCropPill(page, targetImg)
-                                  : ImageActionPill(
-                                      onCropRect: () {
-                                        setState(() {
-                                          _croppingImageId = targetImg.id;
-                                        });
-                                        _cropDraftNotifier.value = (
-                                          id: targetImg.id,
-                                          left: targetImg.cropLeft,
-                                          top: targetImg.cropTop,
-                                          right: targetImg.cropRight,
-                                          bottom: targetImg.cropBottom,
-                                        );
-                                      },
-                                      onCropFreehand: () => _openImageCrop(
-                                        page,
-                                        targetImg,
-                                        ImageCropMode.freehand,
-                                      ),
-                                      onCopy: () {
-                                        _copiedImageClipboard =
-                                            targetImg.copyWith(
-                                          freehandClipPath:
-                                              List<StrokePoint>.from(
-                                            targetImg.freehandClipPath,
-                                          ),
-                                        );
-                                        _cropDraftNotifier.value = null;
-                                        setState(() {
-                                          _selectedImageId = null;
-                                          _croppingImageId = null;
-                                          _imagePasteMenuVisible = false;
-                                          _imagePastePagePos = null;
-                                          _imagePastePageId = null;
-                                          _imagePasteViewportPos = null;
-                                        });
-                                        ScaffoldMessenger.of(context)
-                                          ..hideCurrentSnackBar()
-                                          ..showSnackBar(
-                                            const SnackBar(
-                                              duration:
-                                                  Duration(milliseconds: 1800),
-                                              content: Text(
-                                                'Đã sao chép ảnh — nhấn giữ trên trang để dán',
-                                              ),
-                                            ),
-                                          );
-                                      },
-                                      onCut: () {
-                                        _copiedImageClipboard =
-                                            targetImg.copyWith(
-                                          freehandClipPath:
-                                              List<StrokePoint>.from(
-                                            targetImg.freehandClipPath,
-                                          ),
-                                        );
-                                        _lassoController.clear();
-                                        _selectedImageId = null;
-                                        _croppingImageId = null;
-                                        _cropDraftNotifier.value = null;
-                                        _imagePasteMenuVisible = false;
-                                        _imagePastePagePos = null;
-                                        _imagePastePageId = null;
-                                        _imagePasteViewportPos = null;
-                                        final updated = page.imageElements
-                                            .where((e) => e.id != targetImg.id)
-                                            .toList();
-                                        _commitPage(
-                                          page.copyWith(imageElements: updated),
-                                          undoSnapshot: page,
-                                        );
-                                        ScaffoldMessenger.of(context)
-                                          ..hideCurrentSnackBar()
-                                          ..showSnackBar(
-                                            const SnackBar(
-                                              duration:
-                                                  Duration(milliseconds: 1800),
-                                              content: Text(
-                                                'Đã cắt ảnh — nhấn giữ trên trang để dán',
-                                              ),
-                                            ),
-                                          );
-                                      },
-                                      onAddToStickers: () {
-                                        context
-                                            .read<AppState>()
-                                            .addCustomSticker(
-                                              targetImg.filePath,
-                                            );
-                                      },
-                                      onDelete: () {
-                                        _selectedImageId = null;
-                                        _croppingImageId = null;
-                                        _cropDraftNotifier.value = null;
-                                        final updated = page.imageElements
-                                            .where((e) => e.id != targetImg.id)
-                                            .toList();
-                                        _commitPage(
-                                          page.copyWith(imageElements: updated),
-                                          undoSnapshot: page,
-                                        );
-                                      },
-                                    ),
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                ];
-              }(),
-
             // Movable Zoom Window Focus Indicator on Active Page (locks page pan while dragging!)
             if (_zoomWindowEnabled && isActivePage)
               Positioned(
@@ -9551,19 +9713,26 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   }
 
   Widget _buildInlineCropPill(NotePage page, ImageElement img) {
-    return Material(
-      elevation: 8,
-      borderRadius: BorderRadius.circular(22),
-      color: EditorColors.obsidianSurface.withAlpha(242),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: EditorColors.activeBlue.withAlpha(140)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: EditorColors.obsidianSurface.withAlpha(242),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: EditorColors.activeBlue.withAlpha(140)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x55000000),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
             InkWell(
               onTap: () {
                 final draft = _cropDraftNotifier.value;
@@ -9680,6 +9849,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               ),
             ),
           ],
+          ),
         ),
       ),
     );
@@ -9803,10 +9973,33 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         _setOverlayDragging(false);
       }
 
+      final Widget staticFullImage = RepaintBoundary(
+        child: cachedUiImg != null
+            ? CustomPaint(
+                painter: _SelectedImagePainter(
+                  image: cachedUiImg,
+                  cropLeft: 0.0,
+                  cropTop: 0.0,
+                  cropRight: 1.0,
+                  cropBottom: 1.0,
+                  filterQuality: FilterQuality.medium,
+                ),
+              )
+            : Image.file(
+                file,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.medium,
+                cacheWidth: 1600,
+                gaplessPlayback: true,
+                errorBuilder: (_, __, ___) => const SizedBox.expand(),
+              ),
+      );
+
       return ValueListenableBuilder<
           ({String id, double left, double top, double right, double bottom})?>(
         valueListenable: _cropDraftNotifier,
-        builder: (_, draft, __) {
+        child: staticFullImage,
+        builder: (_, draft, cachedImgChild) {
           final double cl =
               (draft != null && draft.id == img.id) ? draft.left : img.cropLeft;
           final double ct =
@@ -9841,57 +10034,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
-                      // Full uncropped image with dimmed veil outside live cropRect
+                      // Static full uncropped image cached in its own RepaintBoundary (0 redraws during drag!)
                       Positioned(
                         left: cropPad,
                         top: cropPad,
                         width: fullW,
                         height: fullH,
-                        child: RepaintBoundary(
-                          child: cachedUiImg != null
-                              ? CustomPaint(
-                                  painter: _SelectedImagePainter(
-                                    image: cachedUiImg,
-                                    cropLeft: 0.0,
-                                    cropTop: 0.0,
-                                    cropRight: 1.0,
-                                    cropBottom: 1.0,
-                                    dimOutsideRect: cropRect,
-                                  ),
-                                )
-                              : Image.file(
-                                  file,
-                                  fit: BoxFit.fill,
-                                  filterQuality: FilterQuality.medium,
-                                  cacheWidth: 1600,
-                                  gaplessPlayback: true,
-                                  errorBuilder: (_, __, ___) =>
-                                      const SizedBox.expand(),
-                                ),
-                        ),
+                        child: cachedImgChild!,
                       ),
-                      // Crisp blue live crop border
-                      Positioned.fromRect(
-                        rect: uiRect,
+                      // Featherweight 4-rect veil + crisp border overlay
+                      Positioned(
+                        left: cropPad,
+                        top: cropPad,
+                        width: fullW,
+                        height: fullH,
                         child: IgnorePointer(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              border: Border.all(
-                                color: EditorColors.activeBlue,
-                                width: 1.6,
-                              ),
+                          child: CustomPaint(
+                            painter: _CropVeilOverlayPainter(
+                              cropRect: cropRect,
+                              borderColor: EditorColors.activeBlue,
                             ),
                           ),
                         ),
                       ),
-                      // 4 Zero-Slop Edge-Drag Strips along crop border
-                      if (uiRect.width > 36) ...[
-                        Positioned(
-                          left: uiRect.left + 16,
-                          top: uiRect.top - 16,
-                          width: uiRect.width - 32,
-                          height: 32,
+                      // 4 Zero-Slop Edge-Drag Strips along crop border (always mounted with stable keys)
+                      Positioned(
+                        left: uiRect.left + 16,
+                        top: uiRect.top - 16,
+                        width: math.max(1.0, uiRect.width - 32),
+                        height: 32,
+                        child: IgnorePointer(
+                          ignoring: uiRect.width <= 36,
                           child: _DirectDragHandle(
+                            key: ValueKey('crop_edge_top_${img.id}'),
                             dragStartSlop: 0.0,
                             onPointerAcquired: _acquireOverlayPointer,
                             onPointerReleased: _releaseOverlayPointer,
@@ -9911,12 +10086,16 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             child: const SizedBox.expand(),
                           ),
                         ),
-                        Positioned(
-                          left: uiRect.left + 16,
-                          top: uiRect.bottom - 16,
-                          width: uiRect.width - 32,
-                          height: 32,
+                      ),
+                      Positioned(
+                        left: uiRect.left + 16,
+                        top: uiRect.bottom - 16,
+                        width: math.max(1.0, uiRect.width - 32),
+                        height: 32,
+                        child: IgnorePointer(
+                          ignoring: uiRect.width <= 36,
                           child: _DirectDragHandle(
+                            key: ValueKey('crop_edge_bottom_${img.id}'),
                             dragStartSlop: 0.0,
                             onPointerAcquired: _acquireOverlayPointer,
                             onPointerReleased: _releaseOverlayPointer,
@@ -9936,14 +10115,16 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             child: const SizedBox.expand(),
                           ),
                         ),
-                      ],
-                      if (uiRect.height > 36) ...[
-                        Positioned(
-                          left: uiRect.left - 16,
-                          top: uiRect.top + 16,
-                          width: 32,
-                          height: uiRect.height - 32,
+                      ),
+                      Positioned(
+                        left: uiRect.left - 16,
+                        top: uiRect.top + 16,
+                        width: 32,
+                        height: math.max(1.0, uiRect.height - 32),
+                        child: IgnorePointer(
+                          ignoring: uiRect.height <= 36,
                           child: _DirectDragHandle(
+                            key: ValueKey('crop_edge_left_${img.id}'),
                             dragStartSlop: 0.0,
                             onPointerAcquired: _acquireOverlayPointer,
                             onPointerReleased: _releaseOverlayPointer,
@@ -9963,12 +10144,16 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             child: const SizedBox.expand(),
                           ),
                         ),
-                        Positioned(
-                          left: uiRect.right - 16,
-                          top: uiRect.top + 16,
-                          width: 32,
-                          height: uiRect.height - 32,
+                      ),
+                      Positioned(
+                        left: uiRect.right - 16,
+                        top: uiRect.top + 16,
+                        width: 32,
+                        height: math.max(1.0, uiRect.height - 32),
+                        child: IgnorePointer(
+                          ignoring: uiRect.height <= 36,
                           child: _DirectDragHandle(
+                            key: ValueKey('crop_edge_right_${img.id}'),
                             dragStartSlop: 0.0,
                             onPointerAcquired: _acquireOverlayPointer,
                             onPointerReleased: _releaseOverlayPointer,
@@ -9988,13 +10173,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             child: const SizedBox.expand(),
                           ),
                         ),
-                      ],
+                      ),
                       // 8 Zero-Slop Huawei-Style Crop Handles (10x10 visuals in 60x60 hitboxes)
                       // Top-Left
                       Positioned(
                         left: uiRect.left - 30,
                         top: uiRect.top - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_tl_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10020,6 +10206,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: (uiRect.left + uiRect.right) * 0.5 - 30,
                         top: uiRect.top - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_tc_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10044,6 +10231,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: uiRect.right - 30,
                         top: uiRect.top - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_tr_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10069,6 +10257,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: uiRect.left - 30,
                         top: (uiRect.top + uiRect.bottom) * 0.5 - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_ml_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10093,6 +10282,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: uiRect.right - 30,
                         top: (uiRect.top + uiRect.bottom) * 0.5 - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_mr_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10117,6 +10307,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: uiRect.left - 30,
                         top: uiRect.bottom - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_bl_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10142,6 +10333,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: (uiRect.left + uiRect.right) * 0.5 - 30,
                         top: uiRect.bottom - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_bc_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -10166,6 +10358,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         left: uiRect.right - 30,
                         top: uiRect.bottom - 30,
                         child: _DirectDragHandle(
+                          key: ValueKey('crop_handle_br_${img.id}'),
                           dragStartSlop: 0.0,
                           onPointerAcquired: _acquireOverlayPointer,
                           onPointerReleased: _releaseOverlayPointer,
@@ -11593,6 +11786,52 @@ class _StickyCanvasPainter extends CustomPainter {
 /// High-resolution live painter for the single selected/cropping [ImageElement]
 /// inside `_buildImageOverlay` (while [CanvasPainter] hides `hiddenImageId`
 /// to guarantee ZERO double-image ghosting during resize/drag/in-place crop).
+class _CropVeilOverlayPainter extends CustomPainter {
+  final Rect cropRect;
+  final Color borderColor;
+
+  const _CropVeilOverlayPainter({
+    required this.cropRect,
+    required this.borderColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final veilPaint = Paint()..color = Colors.black.withAlpha(120);
+    final double l = cropRect.left.clamp(0.0, size.width).toDouble();
+    final double t = cropRect.top.clamp(0.0, size.height).toDouble();
+    final double r = cropRect.right.clamp(0.0, size.width).toDouble();
+    final double b = cropRect.bottom.clamp(0.0, size.height).toDouble();
+
+    if (t > 0) {
+      canvas.drawRect(Rect.fromLTRB(0, 0, size.width, t), veilPaint);
+    }
+    if (b < size.height) {
+      canvas.drawRect(Rect.fromLTRB(0, b, size.width, size.height), veilPaint);
+    }
+    if (l > 0 && b > t) {
+      canvas.drawRect(Rect.fromLTRB(0, t, l, b), veilPaint);
+    }
+    if (r < size.width && b > t) {
+      canvas.drawRect(Rect.fromLTRB(r, t, size.width, b), veilPaint);
+    }
+
+    canvas.drawRect(
+      Rect.fromLTRB(l, t, r, b),
+      Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropVeilOverlayPainter oldDelegate) {
+    return oldDelegate.cropRect != cropRect ||
+        oldDelegate.borderColor != borderColor;
+  }
+}
+
 class _SelectedImagePainter extends CustomPainter {
   final ui.Image image;
   final double cropLeft;
@@ -11601,6 +11840,7 @@ class _SelectedImagePainter extends CustomPainter {
   final double cropBottom;
   final List<StrokePoint> freehandClipPath;
   final Rect? dimOutsideRect;
+  final FilterQuality filterQuality;
 
   const _SelectedImagePainter({
     required this.image,
@@ -11610,6 +11850,7 @@ class _SelectedImagePainter extends CustomPainter {
     required this.cropBottom,
     this.freehandClipPath = const [],
     this.dimOutsideRect,
+    this.filterQuality = FilterQuality.high,
   });
 
   @override
@@ -11644,7 +11885,7 @@ class _SelectedImagePainter extends CustomPainter {
       src,
       dst,
       Paint()
-        ..filterQuality = FilterQuality.high
+        ..filterQuality = filterQuality
         ..isAntiAlias = true,
     );
 
@@ -11670,7 +11911,8 @@ class _SelectedImagePainter extends CustomPainter {
         oldDelegate.cropRight != cropRight ||
         oldDelegate.cropBottom != cropBottom ||
         oldDelegate.freehandClipPath != freehandClipPath ||
-        oldDelegate.dimOutsideRect != dimOutsideRect;
+        oldDelegate.dimOutsideRect != dimOutsideRect ||
+        oldDelegate.filterQuality != filterQuality;
   }
 }
 

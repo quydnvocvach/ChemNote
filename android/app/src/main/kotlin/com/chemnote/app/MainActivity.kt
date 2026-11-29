@@ -72,6 +72,7 @@ class MainActivity : FlutterActivity() {
     private var nativeSynthesizedStylusDownTime: Long = 0L
     private var lastSynthesizedStylusX: Float = 0f
     private var lastSynthesizedStylusY: Float = 0f
+    private var cachedFlutterView: View? = null
 
     private var mediaRecorder: MediaRecorder? = null
     private var recordingStartMs: Long = 0L
@@ -159,6 +160,7 @@ class MainActivity : FlutterActivity() {
         pendingDocumentResult = null
         hardwareChannel?.setMethodCallHandler(null)
         hardwareChannel = null
+        cachedFlutterView = null
         releaseRecorder()
         releasePlayer()
         super.onDestroy()
@@ -853,42 +855,42 @@ class MainActivity : FlutterActivity() {
      * để tối ưu độ trễ siêu thấp cho Huawei M-Pencil 3 (NearLink).
      */
     private fun enableUnbufferedStylusInput() {
+        val decor = window?.decorView ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            window.decorView.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
-            requestUnbufferedRecursive(window.decorView)
+            decor.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
+            findFlutterView(decor)?.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
         }
     }
 
-    private fun requestUnbufferedRecursive(view: View) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    private fun findFlutterView(root: View): View? {
+        val existing = cachedFlutterView
+        if (existing != null && existing.isAttachedToWindow) {
+            return existing
+        }
+        val found = findFlutterViewRecursive(root)
+        if (found != null) {
+            cachedFlutterView = found
+        }
+        return found
+    }
+
+    private fun findFlutterViewRecursive(view: View): View? {
         if (view is io.flutter.embedding.android.FlutterView) {
-            view.requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)
-            return
+            return view
         }
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) {
-                requestUnbufferedRecursive(view.getChildAt(i))
+                val child = findFlutterViewRecursive(view.getChildAt(i))
+                if (child != null) return child
             }
         }
+        return null
     }
 
     private fun requestUnbufferedForEvent(ev: MotionEvent) {
-        window?.decorView?.let { decor ->
-            decor.requestUnbufferedDispatch(ev)
-            requestUnbufferedEventRecursive(decor, ev)
-        }
-    }
-
-    private fun requestUnbufferedEventRecursive(view: View, ev: MotionEvent) {
-        if (view is io.flutter.embedding.android.FlutterView) {
-            view.requestUnbufferedDispatch(ev)
-            return
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                requestUnbufferedEventRecursive(view.getChildAt(i), ev)
-            }
-        }
+        val decor = window?.decorView ?: return
+        decor.requestUnbufferedDispatch(ev)
+        findFlutterView(decor)?.requestUnbufferedDispatch(ev)
     }
 
     private fun getCurrentRefreshRate(): Float {

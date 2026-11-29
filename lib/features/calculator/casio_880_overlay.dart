@@ -1130,7 +1130,7 @@ class _Casio880OverlayState extends State<Casio880Overlay>
                       scrollDirection: Axis.vertical,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
-                            vertical: 2, horizontal: 2),
+                            vertical: 4, horizontal: 2),
                         child: _buildMathRowWidget(_doc.rootRow, 17.5),
                       ),
                     ),
@@ -1384,7 +1384,7 @@ class _Casio880OverlayState extends State<Casio880Overlay>
     if (row.items.isEmpty) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () {
+        onTapDown: (_) {
           setState(() {
             if (_calcStage != _CalcStage.edit) _calcStage = _CalcStage.edit;
             _doc.setCursor(row.id, 0);
@@ -1490,27 +1490,49 @@ class _Casio880OverlayState extends State<Casio880Overlay>
         final subSize = math.max(10.5, fontSize * 0.80);
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
-          child: wrapTap(
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2.5),
-              child: IntrinsicWidth(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(3, 0, 3, 1.5),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2.5),
+            child: IntrinsicWidth(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (_) {
+                      setState(() {
+                        if (_calcStage != _CalcStage.edit) {
+                          _calcStage = _CalcStage.edit;
+                        }
+                        _doc.setCursor(node.num!.id, node.num!.items.length);
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
                       child: _buildMathRowWidget(node.num!, subSize),
                     ),
+                  ),
+                  wrapTap(
                     Container(
                       height: 1.2,
                       color: _lcdInk,
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(3, 1.5, 3, 0),
+                  ),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapDown: (_) {
+                      setState(() {
+                        if (_calcStage != _CalcStage.edit) {
+                          _calcStage = _CalcStage.edit;
+                        }
+                        _doc.setCursor(node.den!.id, node.den!.items.length);
+                      });
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(4, 2, 4, 1),
                       child: _buildMathRowWidget(node.den!, subSize),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1521,37 +1543,43 @@ class _Casio880OverlayState extends State<Casio880Overlay>
         final subSize = math.max(11.0, fontSize * 0.88);
         return WidgetSpan(
           alignment: PlaceholderAlignment.middle,
-          child: wrapTap(
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 1.5),
-              child: IntrinsicHeight(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (node.type == MathNodeType.cbrt)
-                      Align(
-                        alignment: Alignment.topLeft,
-                        child: Transform.translate(
-                          offset: const Offset(2, -1),
-                          child: _mathText('3', fontSize: fontSize * 0.56),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 1.5),
+            child: IntrinsicHeight(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  wrapTap(
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (node.type == MathNodeType.cbrt)
+                          Align(
+                            alignment: Alignment.topLeft,
+                            child: Transform.translate(
+                              offset: const Offset(2, -1),
+                              child: _mathText('3', fontSize: fontSize * 0.56),
+                            ),
+                          ),
+                        CustomPaint(
+                          size: Size(9.5, subSize * 1.15),
+                          painter: const _RadicalPainter(color: _lcdInk),
                         ),
-                      ),
-                    CustomPaint(
-                      size: Size(9.5, subSize * 1.15),
-                      painter: const _RadicalPainter(color: _lcdInk),
+                      ],
                     ),
-                    Container(
-                      decoration: const BoxDecoration(
-                        border: Border(
-                          top: BorderSide(color: _lcdInk, width: 1.25),
-                        ),
+                  ),
+                  Container(
+                    decoration: const BoxDecoration(
+                      border: Border(
+                        top: BorderSide(color: _lcdInk, width: 1.25),
                       ),
-                      padding: const EdgeInsets.fromLTRB(1.5, 1.5, 2.5, 0),
-                      child: _buildMathRowWidget(node.body!, subSize),
                     ),
-                  ],
-                ),
+                    padding: const EdgeInsets.fromLTRB(1.5, 1.5, 2.5, 0),
+                    child: _buildMathRowWidget(node.body!, subSize),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1560,12 +1588,21 @@ class _Casio880OverlayState extends State<Casio880Overlay>
       case MathNodeType.pow:
         final supSize = math.max(9.5, fontSize * 0.68);
         return WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: Transform.translate(
-            offset: Offset(0, -fontSize * 0.36),
+          alignment: PlaceholderAlignment.bottom,
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent,
+            onTapDown: (_) {
+              setState(() {
+                if (_calcStage != _CalcStage.edit) _calcStage = _CalcStage.edit;
+                _doc.setCursor(node.exp!.id, node.exp!.items.length);
+              });
+            },
             child: Padding(
-              padding: const EdgeInsets.only(left: 0.5, right: 1.0),
+              padding: EdgeInsets.only(
+                left: 0.5,
+                right: 1.0,
+                bottom: fontSize * 0.44,
+              ),
               child: _buildMathRowWidget(node.exp!, supSize),
             ),
           ),
@@ -1574,12 +1611,10 @@ class _Casio880OverlayState extends State<Casio880Overlay>
       case MathNodeType.pow10:
         final supSize = math.max(9.5, fontSize * 0.68);
         return WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
+          alignment: PlaceholderAlignment.bottom,
           child: Row(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               wrapTap(
                 Padding(
@@ -1587,10 +1622,22 @@ class _Casio880OverlayState extends State<Casio880Overlay>
                   child: _mathText('×10', fontSize: fontSize),
                 ),
               ),
-              Transform.translate(
-                offset: Offset(0, -fontSize * 0.36),
+              GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTapDown: (_) {
+                  setState(() {
+                    if (_calcStage != _CalcStage.edit) {
+                      _calcStage = _CalcStage.edit;
+                    }
+                    _doc.setCursor(node.exp!.id, node.exp!.items.length);
+                  });
+                },
                 child: Padding(
-                  padding: const EdgeInsets.only(left: 0.5, right: 1.0),
+                  padding: EdgeInsets.only(
+                    left: 0.5,
+                    right: 1.0,
+                    bottom: fontSize * 0.44,
+                  ),
                   child: _buildMathRowWidget(node.exp!, supSize),
                 ),
               ),

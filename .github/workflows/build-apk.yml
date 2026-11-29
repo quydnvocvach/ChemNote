@@ -160,22 +160,25 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.8.11 with APK
+      - name: Publish Release v3.8.12 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.8.11
-          name: ChemNote Pro v3.8.11 (Lấy trọn mẫu bút 240Hz không méo chữ, không rớt nét khi tỳ tay & kéo thêm trang tức thì)
+          tag_name: v3.8.12
+          name: ChemNote Pro v3.8.12 (Chèn ảnh chuẩn trang, cắt ảnh 144Hz nổi giữa các trang & sửa mũ Casio trong phân số)
           body: |
-            ### ChemNote Pro v3.8.11
-            - **Chấm dứt méo mó nét chữ nhỏ/nhanh (chữ P, vòng cung nhỏ) khi tắt nắn nét:**
-              - Native Android ([MainActivity.kt](android/app/src/main/kotlin/com/chemnote/app/MainActivity.kt)) bung toàn bộ mẫu lịch sử 240Hz (`ev.historySize`) của `MotionEvent` thành các `ACTION_MOVE` riêng lẻ thay vì để Android/Flutter gộp cụm thành đoạn thẳng gãy khúc, kèm `requestUnbufferedDispatch(ev)` ngay từ `ACTION_DOWN`.
-              - `StrokeEngine.pointFromEvent` giữ nguyên timestamp phần cứng (`event.timeStamp`) cho từng mẫu 4ms thay vì `DateTime.now()`.
-              - Hạ ngưỡng lọc điểm vẽ (`_filterRenderPoints`) từ `0.75px` xuống `0.35px` để giữ trọn đường cong chữ cái nhỏ.
-            - **Chống rớt / không nhận nét bút khi tỳ tay sẵn trên màn hình:**
-              - Khi lòng bàn tay chạm trước làm native chặn luồng touch (`suppressCurrentTouchStream`) mà M-Pencil 3 đặt xuống kế tiếp (`ACTION_POINTER_DOWN`), tầng native tự tổng hợp luồng bút đơn điểm `ACTION_DOWN → ACTION_MOVE (full history) → ACTION_UP` gửi thẳng cho Flutter để không bị Android `DecorView` nuốt mất cả nét.
-            - **Khử triệt để lag khi kéo xuống đáy để thêm trang mới:**
-              - Thêm `deferSave: true` cho `AppState.addPage` (hiển thị trang mới tức thì ở 0ms và ghi đĩa bất đồng bộ sau 500ms, bỏ `setState` thừa trong `_handlePullAddPage`).
-              - Lượng tử hóa cập nhật `_pullAddProgressNotifier` và thay `AnimatedScale` + `Material(elevation: 6)` bằng `Transform.scale` + `DecoratedBox` gọn nhẹ cho 144Hz.
+            ### ChemNote Pro v3.8.12
+            - **Khắc phục triệt để khựng/rớt chạm khi chèn ảnh & chèn đúng trang đang xem:**
+              - Tính lại chính xác trang đang hiển thị (`_resolveVisiblePage`) theo `_transformController` trước khi chèn ảnh hoặc kiểm tra trang trống, chấm dứt tình trạng ảnh bị rơi xuống trang dưới.
+              - Tạm ngưng lá chắn tỳ tay native trong lúc mở bảng **Ảnh gần đây** (`setEditorPalmShield(false)`) để chạm 1 lần vào ảnh ăn ngay, không bị nuốt cảm ứng ngay sau khi viết bút.
+              - Mở ngay bảng chọn ảnh ở Frame 0 bằng cache + nạp nền qua `ValueNotifier`, bỏ `existsSync()` đồng bộ trên luồng UI và gộp gọn rebuild khi chèn ảnh.
+            - **Cắt ảnh mượt 144Hz & thanh nổi trên vùng giữa trang như Huawei Notes:**
+              - Đưa thanh thao tác ảnh & cắt ảnh (`✓ Xong | Đặt lại | ✕ Hủy`) lên lớp phủ viewport toàn màn hình, hiển thị tự do cả ở vùng nền đen giữa các trang giấy thay vì bị kẹt hay cắt bởi viền trang.
+              - Tách lớp ảnh gốc tĩnh vào `RepaintBoundary` (`ValueListenableBuilder.child`) với lớp phủ 4 hình chữ nhật nhẹ (`_CropVeilOverlayPainter`) thay cho `PathFillType.evenOdd` vẽ lại toàn ảnh ở mỗi khung hình.
+              - Giữ cố định 12 tay cầm bằng `ValueKey` ổn định (không unmount dải cạnh giữa chừng) và neo cố định thanh công cụ theo khung ảnh gốc để không nhảy giật khi kéo.
+            - **Sửa lỗi nhập số mũ trong phân số trên máy tính Casio fx-880BTG:**
+              - Giữ nguyên chế độ hiển thị số mũ (`x□`, `x²`, `×10ˣ`) với bố cục nâng thực (không bị cắt viền hay đè gạch phân số), chạm chọn không làm văng con trỏ ra ngoài phân số và bấm `▼` chuyển thẳng xuống mẫu số.
+            - **Giảm khựng nhẹ giữa các nét bút khi viết nhanh:**
+              - Hoãn autosave nền (`2800ms` + né `1500ms` sau hoạt động bút gần nhất) và cache sẵn `FlutterView` trên native Android cho `requestUnbufferedForEvent`.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true
