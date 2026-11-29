@@ -1497,6 +1497,7 @@ class AppState extends ChangeNotifier {
     int? pdfPageNumber,
     String? title,
     int? insertAfterIndex,
+    bool deferSave = false,
   }) async {
     final notebook = getNotebookById(notebookId);
     if (notebook == null) return null;
@@ -1527,7 +1528,22 @@ class AppState extends ChangeNotifier {
     final updatedNotebook = notebook.copyWith(
       pages: reindexed,
       updatedAt: now,
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
     );
+    if (deferSave) {
+      _notebooks =
+          _notebooks.map((n) => n.id == updatedNotebook.id ? updatedNotebook : n).toList();
+      _notebooks.sort(_compareByLastOpened);
+      _bumpLibraryRevision();
+      notifyListeners();
+      _scheduleDebouncedNotebookSave(
+        updatedNotebook,
+        delay: const Duration(milliseconds: 500),
+      );
+      return reindexed[targetIndex];
+    }
     await updateNotebook(updatedNotebook);
     return reindexed[targetIndex];
   }

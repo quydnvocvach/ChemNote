@@ -130,7 +130,9 @@ class StrokeEngine {
     // Velocity fallback for finger / mouse
     if (previousPoint == null) return 0.55;
 
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final int nowMs = event.timeStamp.inMilliseconds > 0
+        ? event.timeStamp.inMilliseconds
+        : DateTime.now().millisecondsSinceEpoch;
     final dt = math.max(1, nowMs - previousPoint.timestamp);
     final dx = event.localPosition.dx - previousPoint.x;
     final dy = event.localPosition.dy - previousPoint.y;
@@ -153,12 +155,15 @@ class StrokeEngine {
       previousPoint: previousPoint,
       pressureGamma: pressureGamma,
     );
+    final int eventMs = event.timeStamp.inMilliseconds > 0
+        ? event.timeStamp.inMilliseconds
+        : DateTime.now().millisecondsSinceEpoch;
     return StrokePoint(
       x: position.dx,
       y: position.dy,
       pressure: pressure,
       tilt: event.tilt,
-      timestamp: DateTime.now().millisecondsSinceEpoch,
+      timestamp: eventMs,
     );
   }
 

@@ -703,10 +703,10 @@ class CanvasPainter extends CustomPainter {
     return runs;
   }
 
-  /// Filters out consecutive micro-points closer than 0.75 px while preserving endpoints.
+  /// Filters out consecutive micro-points closer than 0.35 px while preserving small letter loops and endpoints.
   static List<StrokePoint> _filterRenderPoints(List<StrokePoint> raw) {
     if (raw.length <= 2) return raw;
-    const double minDistSq = 0.75 * 0.75;
+    const double minDistSq = 0.35 * 0.35;
     final out = <StrokePoint>[raw.first];
     for (int i = 1; i < raw.length - 1; i++) {
       final prev = out.last;

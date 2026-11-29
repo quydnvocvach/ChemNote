@@ -4760,8 +4760,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final contentBottom = ty + totalContentHeight * scale;
     final thresholdY = viewportSize.height - 50.0;
     if (contentBottom < thresholdY) {
-      final overscroll = thresholdY - contentBottom;
-      _pullAddProgressNotifier.value = (overscroll / 75.0).clamp(0.0, 1.0);
+      final double overscroll = thresholdY - contentBottom;
+      final double next = (overscroll / 75.0).clamp(0.0, 1.0).toDouble();
+      final double prev = _pullAddProgressNotifier.value;
+      final bool crossedReady = (prev < 0.85) != (next < 0.85);
+      if (crossedReady || (next - prev).abs() >= 0.02 || next == 1.0) {
+        _pullAddProgressNotifier.value = next;
+      }
     } else if (_pullAddProgressNotifier.value != 0.0) {
       _pullAddProgressNotifier.value = 0.0;
     }
@@ -4779,20 +4784,19 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_isAddingPullPage) return;
     _isAddingPullPage = true;
     try {
+      final int newIdx = notebook.pages.length;
       _pushNotebookPagesUndo(notebook);
+      _pullOverscroll = 0.0;
+      _syncCurrentPageIndex(newIdx);
+      _renderedWindowCenterNotifier.value = newIdx;
       await context.read<AppState>().addPage(
             notebook.id,
             templateType: lastPage.templateType,
             paperColor: lastPage.paperColor,
             isLandscape: lastPage.isLandscape,
+            deferSave: true,
           );
       if (mounted) {
-        final int newIdx = notebook.pages.length;
-        setState(() {
-          _pullOverscroll = 0.0;
-          _syncCurrentPageIndex(newIdx);
-        });
-        _renderedWindowCenterNotifier.value = newIdx;
         final updatedNb = _getNotebook(context, listen: false);
         if (updatedNb != null) {
           _prewarmActiveDrawingPage(updatedNb, newIdx);
@@ -7383,16 +7387,20 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                               return Padding(
                                 padding: EdgeInsets.only(bottom: progress * 10.0),
                                 child: Center(
-                                  child: AnimatedScale(
+                                  child: Transform.scale(
                                     scale: ready ? 1.05 : 0.94 + progress * 0.08,
-                                    duration: const Duration(milliseconds: 90),
-                                    child: Material(
-                                      elevation: 6,
-                                      borderRadius: BorderRadius.circular(22),
-                                      color: ready
-                                          ? EditorColors.activeBlue
-                                          : EditorColors.obsidianSurface
-                                              .withAlpha(235),
+                                    child: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(22),
+                                        color: ready
+                                            ? EditorColors.activeBlue
+                                            : EditorColors.obsidianSurface
+                                                .withAlpha(235),
+                                        border: Border.all(
+                                          color: Colors.white.withAlpha(36),
+                                          width: 0.8,
+                                        ),
+                                      ),
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 16,

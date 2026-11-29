@@ -160,25 +160,22 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.8.10 with APK
+      - name: Publish Release v3.8.11 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.8.10
-          name: ChemNote Pro v3.8.10 (Viết nhanh chuẩn nét, không trễ trang mới, giữ vẽ thẳng ngắn & nhớ Gạch xoá nhanh)
+          tag_name: v3.8.11
+          name: ChemNote Pro v3.8.11 (Lấy trọn mẫu bút 240Hz không méo chữ, không rớt nét khi tỳ tay & kéo thêm trang tức thì)
           body: |
-            ### ChemNote Pro v3.8.10
-            - **Khắc phục biến dạng nét khi viết nhanh & tối ưu độ trễ viết:**
-              - Áp dụng **Fast Ink Commit** (`_pageStrokeVersionNotifiers` + `notify: false` khi chỉ thay đổi nét bút/tẩy) giúp nhấc bút không còn rebuild toàn bộ `NoteEditorScreen`, triệt tiêu khựng đầu nét tiếp theo.
-              - Khử rebuild `InteractiveViewer` trùng lặp trong `_bumpViewportGate` (so sánh bitmask trạng thái thay đổi thực tế).
-              - Bật làm mượt đầu bút **thích ứng theo vận tốc** (`filterLivePoint`) giúp bút nhanh bám sát đầu ngòi M-Pencil 3 và uốn cong mượt các nét cong nhanh thưa điểm (`_isSmoothOpenThreePointArc`) thay vì gãy khúc thẳng.
-              - Gia cố `requestUnbufferedDispatch(InputDevice.SOURCE_STYLUS)` trực tiếp lên `FlutterView` trên Android 11+.
-            - **Xoá độ trễ khi viết sang trang mới:**
-              - Pre-warm lớp vẽ trực tiếp (`ActiveStrokePainter`) có chọn lọc theo `pageId` cho trang hiện tại và 2 trang liền kề (±1), giúp đặt bút sang trang mới vẽ tức thì ngay từ frame 0.
-            - **Giữ vẽ hình học nhạy hơn & nhận đoạn thẳng ngắn 1–2 cm:**
-              - Giảm thời gian chờ giữ vẽ hình từ `720ms` xuống **`400ms`** (bút) và **`320ms`** (highlight/hình).
-              - Tách ngưỡng độ dài đoạn thẳng (`minLineLength = 20px`) khỏi `minDiag` (`46px`), nhận chuẩn đoạn thẳng ngắn 1–2 cm mà không bắt nhầm chữ viết nhỏ (`o`, `0`, `a`, `c`).
-            - **Nhớ cài đặt Gạch xoá nhanh & các tuỳ chọn viết:**
-              - Lưu bền vững `scribbleToErase`, `holdToSnapShape`, `palmRejectionEnabled`, `verticalContinuousScroll` và các tuỳ chọn trình ghi chú qua `penPrefs` khi khởi động lại app.
+            ### ChemNote Pro v3.8.11
+            - **Chấm dứt méo mó nét chữ nhỏ/nhanh (chữ P, vòng cung nhỏ) khi tắt nắn nét:**
+              - Native Android ([MainActivity.kt](android/app/src/main/kotlin/com/chemnote/app/MainActivity.kt)) bung toàn bộ mẫu lịch sử 240Hz (`ev.historySize`) của `MotionEvent` thành các `ACTION_MOVE` riêng lẻ thay vì để Android/Flutter gộp cụm thành đoạn thẳng gãy khúc, kèm `requestUnbufferedDispatch(ev)` ngay từ `ACTION_DOWN`.
+              - `StrokeEngine.pointFromEvent` giữ nguyên timestamp phần cứng (`event.timeStamp`) cho từng mẫu 4ms thay vì `DateTime.now()`.
+              - Hạ ngưỡng lọc điểm vẽ (`_filterRenderPoints`) từ `0.75px` xuống `0.35px` để giữ trọn đường cong chữ cái nhỏ.
+            - **Chống rớt / không nhận nét bút khi tỳ tay sẵn trên màn hình:**
+              - Khi lòng bàn tay chạm trước làm native chặn luồng touch (`suppressCurrentTouchStream`) mà M-Pencil 3 đặt xuống kế tiếp (`ACTION_POINTER_DOWN`), tầng native tự tổng hợp luồng bút đơn điểm `ACTION_DOWN → ACTION_MOVE (full history) → ACTION_UP` gửi thẳng cho Flutter để không bị Android `DecorView` nuốt mất cả nét.
+            - **Khử triệt để lag khi kéo xuống đáy để thêm trang mới:**
+              - Thêm `deferSave: true` cho `AppState.addPage` (hiển thị trang mới tức thì ở 0ms và ghi đĩa bất đồng bộ sau 500ms, bỏ `setState` thừa trong `_handlePullAddPage`).
+              - Lượng tử hóa cập nhật `_pullAddProgressNotifier` và thay `AnimatedScale` + `Material(elevation: 6)` bằng `Transform.scale` + `DecoratedBox` gọn nhẹ cho 144Hz.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

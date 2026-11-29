@@ -66,6 +66,12 @@ class MainActivity : FlutterActivity() {
     private var lastNativeStylusHoverMs: Long = 0L
     private var lastNativeStylusActiveMs: Long = 0L
     private var suppressCurrentTouchStream: Boolean = false
+    private var isDispatchingUnrolledStylus: Boolean = false
+    private var nativeSynthesizedStylusActive: Boolean = false
+    private var nativeSynthesizedStylusPointerId: Int = -1
+    private var nativeSynthesizedStylusDownTime: Long = 0L
+    private var lastSynthesizedStylusX: Float = 0f
+    private var lastSynthesizedStylusY: Float = 0f
 
     private var mediaRecorder: MediaRecorder? = null
     private var recordingStartMs: Long = 0L
@@ -141,6 +147,9 @@ class MainActivity : FlutterActivity() {
         isNativeStylusHovering = false
         lastNativeStylusHoverMs = 0L
         suppressCurrentTouchStream = false
+        nativeSynthesizedStylusActive = false
+        nativeSynthesizedStylusPointerId = -1
+        nativeSynthesizedStylusDownTime = 0L
     }
 
     override fun onDestroy() {
@@ -863,6 +872,25 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun requestUnbufferedForEvent(ev: MotionEvent) {
+        window?.decorView?.let { decor ->
+            decor.requestUnbufferedDispatch(ev)
+            requestUnbufferedEventRecursive(decor, ev)
+        }
+    }
+
+    private fun requestUnbufferedEventRecursive(view: View, ev: MotionEvent) {
+        if (view is io.flutter.embedding.android.FlutterView) {
+            view.requestUnbufferedDispatch(ev)
+            return
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                requestUnbufferedEventRecursive(view.getChildAt(i), ev)
+            }
+        }
+    }
+
     private fun getCurrentRefreshRate(): Float {
         val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display
@@ -925,9 +953,118 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isDispatchingUnrolledStylus) {
+            return super.dispatchTouchEvent(ev)
+        }
         checkStylusMotionButton(ev)
         val now = SystemClock.uptimeMillis()
         val action = ev.actionMasked
+
+        // If an earlier resting-palm ACTION_DOWN was swallowed cleanly, do NOT let DecorView
+        // ignore a subsequent M-Pencil 3 stylus stream (mFirstTouchTarget == null): synthesize a
+        // standalone single-pointer stylus stream and unroll all 240Hz historical samples.
+        if (suppressCurrentTouchStream) {
+            val stylusIdx = findStylusPointerIndex(ev, nativeSynthesizedStylusPointerId)
+            if (stylusIdx >= 0) {
+                lastNativeStylusActiveMs = now
+                isNativeStylusHovering = false
+                lastNativeStylusHoverMs = 0L
+                val isStylusEnding = action == MotionEvent.ACTION_CANCEL ||
+                    action == MotionEvent.ACTION_UP ||
+                    (action == MotionEvent.ACTION_POINTER_UP && ev.actionIndex == stylusIdx)
+                if (!nativeSynthesizedStylusActive) {
+                    if (!isStylusEnding) {
+                        nativeSynthesizedStylusActive = true
+                        nativeSynthesizedStylusPointerId = ev.getPointerId(stylusIdx)
+                        nativeSynthesizedStylusDownTime = ev.eventTime
+                        isNativeStylusDown = true
+                        requestUnbufferedForEvent(ev)
+                        dispatchSingleStylusSample(
+                            ev,
+                            MotionEvent.ACTION_DOWN,
+                            stylusIdx,
+                            nativeSynthesizedStylusDownTime,
+                        )
+                    }
+                    if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                        suppressCurrentTouchStream = false
+                    }
+                    return true
+                }
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    dispatchSingleStylusSample(
+                        ev,
+                        MotionEvent.ACTION_CANCEL,
+                        stylusIdx,
+                        nativeSynthesizedStylusDownTime,
+                    )
+                    nativeSynthesizedStylusActive = false
+                    nativeSynthesizedStylusPointerId = -1
+                    isNativeStylusDown = false
+                    suppressCurrentTouchStream = false
+                    return true
+                }
+                if (isStylusEnding) {
+                    for (h in 0 until ev.historySize) {
+                        dispatchSingleStylusSample(
+                            ev,
+                            MotionEvent.ACTION_MOVE,
+                            stylusIdx,
+                            nativeSynthesizedStylusDownTime,
+                            historyPos = h,
+                        )
+                    }
+                    dispatchSingleStylusSample(
+                        ev,
+                        MotionEvent.ACTION_UP,
+                        stylusIdx,
+                        nativeSynthesizedStylusDownTime,
+                    )
+                    nativeSynthesizedStylusActive = false
+                    nativeSynthesizedStylusPointerId = -1
+                    isNativeStylusDown = false
+                    if (action == MotionEvent.ACTION_UP) {
+                        suppressCurrentTouchStream = false
+                    }
+                    return true
+                }
+                for (h in 0 until ev.historySize) {
+                    dispatchSingleStylusSample(
+                        ev,
+                        MotionEvent.ACTION_MOVE,
+                        stylusIdx,
+                        nativeSynthesizedStylusDownTime,
+                        historyPos = h,
+                    )
+                }
+                dispatchSingleStylusSample(
+                    ev,
+                    MotionEvent.ACTION_MOVE,
+                    stylusIdx,
+                    nativeSynthesizedStylusDownTime,
+                )
+                return true
+            }
+
+            if (nativeSynthesizedStylusActive) {
+                val upEv = MotionEvent.obtain(
+                    nativeSynthesizedStylusDownTime,
+                    ev.eventTime,
+                    MotionEvent.ACTION_UP,
+                    lastSynthesizedStylusX,
+                    lastSynthesizedStylusY,
+                    0,
+                )
+                dispatchSynthesizedMotionEvent(upEv)
+                nativeSynthesizedStylusActive = false
+                nativeSynthesizedStylusPointerId = -1
+                isNativeStylusDown = false
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                suppressCurrentTouchStream = false
+            }
+            return true
+        }
 
         if (isStylusMotionEvent(ev)) {
             isNativeStylusDown = when (action) {
@@ -944,6 +1081,13 @@ class MainActivity : FlutterActivity() {
                 lastNativeStylusHoverMs = 0L
             }
             lastNativeStylusActiveMs = now
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                requestUnbufferedForEvent(ev)
+            }
+            if (action == MotionEvent.ACTION_MOVE && ev.historySize > 0) {
+                dispatchUnrolledStylusMove(ev)
+                return true
+            }
             return super.dispatchTouchEvent(ev)
         }
 
@@ -982,14 +1126,124 @@ class MainActivity : FlutterActivity() {
             return super.dispatchTouchEvent(ev)
         }
 
-        if (suppressCurrentTouchStream) {
-            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                suppressCurrentTouchStream = false
-            }
-            return true
-        }
-
         return super.dispatchTouchEvent(ev)
+    }
+
+    private fun findStylusPointerIndex(ev: MotionEvent, preferredPointerId: Int = -1): Int {
+        if (preferredPointerId >= 0) {
+            val idx = ev.findPointerIndex(preferredPointerId)
+            if (idx >= 0) {
+                val t = ev.getToolType(idx)
+                if (t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER) {
+                    return idx
+                }
+            }
+        }
+        for (i in 0 until ev.pointerCount) {
+            val t = ev.getToolType(i)
+            if (t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER) {
+                return i
+            }
+        }
+        return -1
+    }
+
+    private fun dispatchSynthesizedMotionEvent(synthetic: MotionEvent?) {
+        if (synthetic == null) return
+        isDispatchingUnrolledStylus = true
+        try {
+            super.dispatchTouchEvent(synthetic)
+        } finally {
+            isDispatchingUnrolledStylus = false
+            synthetic.recycle()
+        }
+    }
+
+    private fun dispatchSingleStylusSample(
+        ev: MotionEvent,
+        targetAction: Int,
+        stylusIndex: Int,
+        downTime: Long,
+        historyPos: Int = -1,
+    ) {
+        val prop = MotionEvent.PointerProperties()
+        ev.getPointerProperties(stylusIndex, prop)
+        val coords = MotionEvent.PointerCoords()
+        if (historyPos >= 0) {
+            ev.getHistoricalPointerCoords(stylusIndex, historyPos, coords)
+        } else {
+            ev.getPointerCoords(stylusIndex, coords)
+        }
+        lastSynthesizedStylusX = coords.x
+        lastSynthesizedStylusY = coords.y
+        val eventTime = if (historyPos >= 0) ev.getHistoricalEventTime(historyPos) else ev.eventTime
+        val synthetic = MotionEvent.obtain(
+            downTime,
+            eventTime,
+            targetAction,
+            1,
+            arrayOf(prop),
+            arrayOf(coords),
+            ev.metaState,
+            ev.buttonState,
+            ev.xPrecision,
+            ev.yPrecision,
+            ev.deviceId,
+            ev.edgeFlags,
+            ev.source,
+            ev.flags,
+        )
+        dispatchSynthesizedMotionEvent(synthetic)
+    }
+
+    private fun dispatchUnrolledStylusMove(ev: MotionEvent) {
+        val count = ev.pointerCount
+        val props = Array(count) { i ->
+            MotionEvent.PointerProperties().also { ev.getPointerProperties(i, it) }
+        }
+        val coords = Array(count) { MotionEvent.PointerCoords() }
+        for (h in 0 until ev.historySize) {
+            for (i in 0 until count) {
+                ev.getHistoricalPointerCoords(i, h, coords[i])
+            }
+            val histEv = MotionEvent.obtain(
+                ev.downTime,
+                ev.getHistoricalEventTime(h),
+                MotionEvent.ACTION_MOVE,
+                count,
+                props,
+                coords,
+                ev.metaState,
+                ev.buttonState,
+                ev.xPrecision,
+                ev.yPrecision,
+                ev.deviceId,
+                ev.edgeFlags,
+                ev.source,
+                ev.flags,
+            )
+            dispatchSynthesizedMotionEvent(histEv)
+        }
+        for (i in 0 until count) {
+            ev.getPointerCoords(i, coords[i])
+        }
+        val curEv = MotionEvent.obtain(
+            ev.downTime,
+            ev.eventTime,
+            MotionEvent.ACTION_MOVE,
+            count,
+            props,
+            coords,
+            ev.metaState,
+            ev.buttonState,
+            ev.xPrecision,
+            ev.yPrecision,
+            ev.deviceId,
+            ev.edgeFlags,
+            ev.source,
+            ev.flags,
+        )
+        dispatchSynthesizedMotionEvent(curEv)
     }
 
     private fun isStylusMotionEvent(ev: MotionEvent): Boolean {

@@ -1773,6 +1773,107 @@ void main() {
       rec2.endRecording().dispose();
     });
   });
+
+  group('v3.8.11 240Hz unrolled fidelity, hardware timestamps & fast pull-add-page', () {
+    test('AppState.addPage with deferSave updates pages immediately and persists via flushPendingSaves', () async {
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_defer_add_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+
+      final storage = LocalStorageService(baseDirectory: tempDir);
+      final appState = AppState(storage: storage);
+      addTearDown(appState.dispose);
+      await appState.loadAll();
+
+      final nb = await appState.createNotebook(title: 'Fast Add Notebook');
+      expect(nb.pages.length, 1);
+
+      final added = await appState.addPage(
+        nb.id,
+        templateType: PaperTemplateType.ruled,
+        paperColor: PaperColorType.cream,
+        deferSave: true,
+      );
+      expect(added, isNotNull);
+      expect(appState.getNotebookById(nb.id)!.pages.length, 2);
+      expect(appState.hasPendingSaves, isTrue);
+
+      await appState.flushPendingSaves();
+      expect(appState.hasPendingSaves, isFalse);
+
+      final reloaded = AppState(storage: LocalStorageService(baseDirectory: tempDir));
+      addTearDown(reloaded.dispose);
+      await reloaded.loadAll();
+      expect(reloaded.getNotebookById(nb.id)!.pages.length, 2);
+    });
+
+    test('StrokeEngine.pointFromEvent preserves hardware PointerEvent.timeStamp and falls back when zero', () {
+      const ev1 = PointerMoveEvent(
+        timeStamp: Duration(milliseconds: 1004),
+        position: Offset(20, 30),
+        kind: PointerDeviceKind.stylus,
+        pressure: 0.5,
+        pressureMin: 0.0,
+        pressureMax: 1.0,
+      );
+      const ev2 = PointerMoveEvent(
+        timeStamp: Duration(milliseconds: 1008),
+        position: Offset(22, 31),
+        kind: PointerDeviceKind.stylus,
+        pressure: 0.6,
+        pressureMin: 0.0,
+        pressureMax: 1.0,
+      );
+      final p1 = StrokeEngine.pointFromEvent(ev1, ev1.localPosition);
+      final p2 = StrokeEngine.pointFromEvent(ev2, ev2.localPosition, previousPoint: p1);
+      expect(p1.timestamp, 1004);
+      expect(p2.timestamp, 1008);
+
+      const evZero = PointerDownEvent(
+        timeStamp: Duration.zero,
+        position: Offset(10, 10),
+        kind: PointerDeviceKind.stylus,
+        pressure: 0.4,
+        pressureMin: 0.0,
+        pressureMax: 1.0,
+      );
+      final pZero = StrokeEngine.pointFromEvent(evZero, evZero.localPosition);
+      expect(pZero.timestamp, greaterThan(1000000));
+    });
+
+    test('CanvasPainter renders tight 10px letter P loop with 0.5px-spaced points cleanly', () {
+      final pPoints = <StrokePoint>[
+        const StrokePoint(x: 100, y: 124, pressure: 0.6, timestamp: 1000),
+        const StrokePoint(x: 100, y: 112, pressure: 0.65, timestamp: 1004),
+        const StrokePoint(x: 100, y: 100, pressure: 0.7, timestamp: 1008),
+        for (int i = 1; i <= 14; i++)
+          StrokePoint(
+            x: 100 + 5.0 * math.sin(i * math.pi / 14.0),
+            y: 105 - 5.0 * math.cos(i * math.pi / 14.0),
+            pressure: 0.6,
+            timestamp: 1008 + i * 4,
+          ),
+        const StrokePoint(x: 100, y: 110, pressure: 0.55, timestamp: 1068),
+      ];
+      final letterP = Stroke(
+        id: 'letter_p',
+        toolType: ToolType.fountainPen,
+        colorValue: 0xFF1E3A8A,
+        width: 2.4,
+        points: pPoints,
+      );
+      final page = NotePage(
+        id: 'p_loop',
+        index: 0,
+        strokes: [letterP],
+        updatedAt: DateTime.utc(2026, 11, 29),
+      );
+      final recorder = ui.PictureRecorder();
+      CanvasPainter(page: page).paint(Canvas(recorder), const Size(400, 400));
+      recorder.endRecording().dispose();
+    });
+  });
 }
 
 class _MidUploadEditDriveService extends GoogleDriveService {
