@@ -15,3 +15,4 @@
   3. Never place imported PDF slides in the movable `images` array; lock them in the immutable background layer (`pdfBg`).
   4. Always bump `CACHE_NAME` in `sw.js` (Network-First for HTML) whenever updating `index.html`.
 - **Skills:** Automatically load the matching skill(s) in `.agents/skills/` before making edits.
+- **New Laptop / Fresh Session Handoff:** Read `ANTIGRAVITY_HANDOFF.md` when onboarding on a new machine or when the user asks to continue setup/work.
