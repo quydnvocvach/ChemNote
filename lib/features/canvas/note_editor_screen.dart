@@ -12404,6 +12404,7 @@ class _DirectDragHandle extends StatefulWidget {
   final void Function(int pointer) onPointerReleased;
 
   const _DirectDragHandle({
+    super.key,
     required this.child,
     this.dragStartSlop = 0.0,
     this.onTap,
