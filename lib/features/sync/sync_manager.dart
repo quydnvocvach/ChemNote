@@ -517,12 +517,20 @@ class SyncManager extends ChangeNotifier {
     if (targetPdfId != null && targetPdfId.isNotEmpty) {
       _pendingDeleteDriveIds.add(targetPdfId);
     }
-    if (deletedNotebook != null) {
+    final targetNotebook = deletedNotebook ?? removed;
+    if (targetNotebook != null) {
       final keys = _pendingDeleteLegacyAssetKeys.putIfAbsent(
         notebookId,
         () => <String>{},
       );
-      for (final page in deletedNotebook.pages) {
+      final coverPath = targetNotebook.customCoverImagePath;
+      if (coverPath != null && coverPath.isNotEmpty) {
+        keys.add(remoteAssetKeyForPath(coverPath, notebookId: notebookId));
+      }
+      if (targetNotebook.isBook) {
+        keys.add(bookContentRemoteAssetKey(notebookId));
+      }
+      for (final page in targetNotebook.pages) {
         final pdfBg = page.pdfBackgroundPath;
         if (pdfBg != null && pdfBg.isNotEmpty) {
           keys.add(remoteAssetKeyForPath(pdfBg, notebookId: notebookId));
@@ -631,7 +639,13 @@ class SyncManager extends ChangeNotifier {
   }
 
   bool _hasMeaningfulDifference(Notebook a, Notebook b) {
-    if (a.title != b.title || a.isTrashed != b.isTrashed) return true;
+    if (a.title != b.title ||
+        a.isTrashed != b.isTrashed ||
+        a.isBook != b.isBook ||
+        a.bookAuthor != b.bookAuthor ||
+        a.customCoverImagePath != b.customCoverImagePath) {
+      return true;
+    }
     if (a.pages.length != b.pages.length) return true;
     for (int i = 0; i < a.pages.length; i++) {
       final pa = a.pages[i];
@@ -812,6 +826,7 @@ class SyncManager extends ChangeNotifier {
           final hydrated = await _hydrateMissingAssets(
             resolution.resolvedNotebook,
             remoteAssets,
+            refreshBookSidecar: true,
           );
           await _appState?.upsertNotebookFromSync(hydrated);
           _pendingUploadIds.remove(local.id);
@@ -929,7 +944,7 @@ class SyncManager extends ChangeNotifier {
           !isManualSync &&
           notebook.pages.length > maxBackgroundPdfPages) {
         _addLog(
-          'Bỏ qua xuất PDF nền cho "${notebook.title}" (${notebook.pages.length} trang > $maxBackgroundPdfPages) để tránh nóng máy.',
+          'Bỏ qua xuất PDF nền cho ${notebook.isBook ? 'sách' : 'sổ tay'} "${notebook.title}" (${notebook.pages.length} trang > $maxBackgroundPdfPages) để tránh nóng máy; vẫn đồng bộ JSON & tài nguyên.',
         );
       }
 
@@ -975,21 +990,88 @@ class SyncManager extends ChangeNotifier {
     }
   }
 
+  Future<Directory> _resolveRootDirectory() async {
+    if (_appState != null) {
+      return _appState!.storage.getRootDirectory();
+    }
+    final docs = await getApplicationDocumentsDirectory();
+    return Directory('${docs.path}${Platform.pathSeparator}chemnote');
+  }
+
+  File _bookContentLocalFile(Directory root, String bookId) => File(
+        '${root.path}${Platform.pathSeparator}books_content${Platform.pathSeparator}$bookId.json',
+      );
+
   Future<void> _uploadNotebookAssetsIfMissing(
     Notebook notebook,
     Set<String> remoteAssetNames,
   ) async {
     if (_pendingDeleteNotebookIds.contains(notebook.id)) return;
     String? nbFolderId;
+    Map<String, String> nbAssets = <String, String>{};
     Set<String> folderAssetNames = remoteAssetNames;
     try {
       nbFolderId = await _driveService.ensureNotebookAssetsFolder(notebook);
       if (_pendingDeleteNotebookIds.contains(notebook.id)) return;
-      final nbAssets = await _driveService.listRemoteAssetFiles(
+      nbAssets = await _driveService.listRemoteAssetFiles(
         parentFolderId: nbFolderId,
       );
       folderAssetNames = nbAssets.keys.toSet();
     } catch (_) {}
+
+    // 1. Đồng bộ ảnh bìa tùy chỉnh (customCoverImagePath) cho sách / sổ tay nếu chưa có trên Drive.
+    final coverPath = notebook.customCoverImagePath;
+    if (coverPath != null && coverPath.isNotEmpty) {
+      if (_pendingDeleteNotebookIds.contains(notebook.id)) return;
+      final coverRemoteName =
+          remoteAssetKeyForPath(coverPath, notebookId: notebook.id);
+      try {
+        await _driveService.uploadAssetFileIfMissing(
+          File(coverPath),
+          coverRemoteName,
+          folderAssetNames,
+          parentFolderId: nbFolderId,
+        );
+      } catch (_) {}
+    }
+
+    // 2. Đồng bộ tệp nội dung phụ trợ của sách (TOC, chương, văn bản trang cho EPUB/TXT/MD/PDF).
+    if (notebook.isBook) {
+      if (_pendingDeleteNotebookIds.contains(notebook.id)) return;
+      try {
+        final root = await _resolveRootDirectory();
+        final sidecarFile = _bookContentLocalFile(root, notebook.id);
+        if (await sidecarFile.exists()) {
+          final sidecarKey = bookContentRemoteAssetKey(notebook.id);
+          if (nbFolderId != null) {
+            final existingSidecarId = nbAssets[sidecarKey];
+            final uploadedSidecarId =
+                await _driveService.uploadAssetFileIfMissing(
+              sidecarFile,
+              sidecarKey,
+              <String>{},
+              parentFolderId: nbFolderId,
+            );
+            if (uploadedSidecarId != null) {
+              folderAssetNames.add(sidecarKey);
+              if (existingSidecarId != null &&
+                  existingSidecarId.isNotEmpty &&
+                  existingSidecarId != uploadedSidecarId) {
+                try {
+                  await _driveService.deleteRemoteNotebook(existingSidecarId);
+                } catch (_) {}
+              }
+            }
+          } else {
+            await _driveService.uploadAssetFileIfMissing(
+              sidecarFile,
+              sidecarKey,
+              folderAssetNames,
+            );
+          }
+        }
+      } catch (_) {}
+    }
 
     for (final page in notebook.pages) {
       if (_pendingDeleteNotebookIds.contains(notebook.id)) return;
@@ -1023,8 +1105,9 @@ class SyncManager extends ChangeNotifier {
 
   Future<Notebook> _hydrateMissingAssets(
     Notebook notebook,
-    Map<String, String> remoteAssets,
-  ) async {
+    Map<String, String> remoteAssets, {
+    bool refreshBookSidecar = false,
+  }) async {
     Map<String, String> nbAssets = <String, String>{};
     try {
       final nbFolderId =
@@ -1040,17 +1123,53 @@ class SyncManager extends ChangeNotifier {
 
     Directory? rootDir;
     Future<Directory> resolveRootDir() async {
-      if (rootDir != null) return rootDir!;
-      if (_appState != null) {
-        rootDir = await _appState!.storage.getRootDirectory();
-      } else {
-        final docs = await getApplicationDocumentsDirectory();
-        rootDir = Directory('${docs.path}${Platform.pathSeparator}chemnote');
-      }
-      return rootDir!;
+      return rootDir ??= await _resolveRootDirectory();
     }
 
     var changed = false;
+    String? hydratedCoverPath = notebook.customCoverImagePath;
+    var coverChanged = false;
+
+    // 1. Khôi phục ảnh bìa tùy chỉnh (customCoverImagePath) nếu chưa có cục bộ.
+    if (hydratedCoverPath != null &&
+        hydratedCoverPath.isNotEmpty &&
+        !await File(hydratedCoverPath).exists()) {
+      final uniqueKey =
+          remoteAssetKeyForPath(hydratedCoverPath, notebookId: notebook.id);
+      final legacyName = _basename(hydratedCoverPath);
+      final driveId = nbAssets[uniqueKey] ??
+          nbAssets[legacyName] ??
+          remoteAssets[uniqueKey] ??
+          remoteAssets[legacyName];
+      if (driveId != null) {
+        try {
+          final root = await resolveRootDir();
+          final localDest =
+              '${root.path}${Platform.pathSeparator}covers${Platform.pathSeparator}$uniqueKey';
+          if (!await File(localDest).exists()) {
+            await _driveService.downloadAssetFile(driveId, localDest);
+          }
+          hydratedCoverPath = localDest;
+          coverChanged = true;
+        } catch (_) {}
+      }
+    }
+
+    // 2. Khôi phục tệp nội dung phụ trợ của sách (TOC, chương, văn bản trang TTS/EPUB/TXT/MD).
+    if (notebook.isBook) {
+      final sidecarKey = bookContentRemoteAssetKey(notebook.id);
+      final driveId = nbAssets[sidecarKey] ?? remoteAssets[sidecarKey];
+      if (driveId != null) {
+        try {
+          final root = await resolveRootDir();
+          final localDestFile = _bookContentLocalFile(root, notebook.id);
+          if (refreshBookSidecar || !await localDestFile.exists()) {
+            await _driveService.downloadAssetFile(driveId, localDestFile.path);
+          }
+        } catch (_) {}
+      }
+    }
+
     final updatedPages = <NotePage>[];
 
     for (final page in notebook.pages) {
@@ -1122,8 +1241,19 @@ class SyncManager extends ChangeNotifier {
       }
     }
 
-    return changed ? notebook.copyWith(pages: updatedPages) : notebook;
+    if (!changed && !coverChanged) {
+      return notebook;
+    }
+    return notebook.copyWith(
+      pages: changed ? updatedPages : notebook.pages,
+      customCoverImagePath:
+          coverChanged ? hydratedCoverPath : notebook.customCoverImagePath,
+    );
   }
+
+  /// Khóa tệp nội dung phụ trợ (TOC, chương, văn bản trang) của sách trên Google Drive `Assets/`.
+  static String bookContentRemoteAssetKey(String bookId) =>
+      'book_content_$bookId.json';
 
   /// Tạo khóa tệp tài nguyên duy nhất trên Google Drive `Assets/` để tránh
   /// trùng tên `page_1.png`, `page_94.png` giữa nhiều tài liệu PDF khác nhau.
@@ -1203,6 +1333,7 @@ class SyncManager extends ChangeNotifier {
         final hydrated = await _hydrateMissingAssets(
           remoteNotebook,
           remoteAssets,
+          refreshBookSidecar: true,
         );
         await _appState?.upsertNotebookFromSync(hydrated);
         _pendingUploadIds.remove(hydrated.id);

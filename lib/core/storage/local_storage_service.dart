@@ -154,6 +154,12 @@ class LocalStorageService {
     return File('${dir.path}${Platform.pathSeparator}$notebookId.json');
   }
 
+  Future<File> _getBookContentFile(String bookId) async {
+    final dir = await _getSubdirectory('books_content');
+    final safeId = bookId.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    return File('${dir.path}${Platform.pathSeparator}$safeId.json');
+  }
+
   Future<List<Folder>> loadFolders() async {
     try {
       final file = await _getFoldersFile();
@@ -345,6 +351,59 @@ class LocalStorageService {
         await _atomicWriteString(file, jsonEncode(prefs), flush: true);
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
+      }
+    });
+  }
+
+  /// Lưu nội dung văn bản / Mục lục (TOC) của sách vào tệp sidecar riêng trong `books_content/`.
+  Future<void> saveBookContent(String bookId, Map<String, dynamic> data) {
+    final trimmed = bookId.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    return _enqueueSidecarWrite('book_content_$trimmed', () async {
+      try {
+        final file = await _getBookContentFile(trimmed);
+        await _atomicWriteString(file, jsonEncode(data), flush: true);
+      } catch (_) {
+        // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
+      }
+    });
+  }
+
+  /// Tải nội dung văn bản / Mục lục (TOC) của sách từ tệp sidecar `books_content/<bookId>.json`.
+  Future<Map<String, dynamic>?> loadBookContent(String bookId) async {
+    final trimmed = bookId.trim();
+    if (trimmed.isEmpty) return null;
+    final inflight = _sidecarWriteChains['book_content_$trimmed'];
+    if (inflight != null) {
+      try {
+        await inflight;
+      } catch (_) {}
+    }
+    try {
+      final file = await _getBookContentFile(trimmed);
+      if (!await file.exists()) return null;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Xóa tệp sidecar nội dung sách khi xóa vĩnh viễn một cuốn sách.
+  Future<void> deleteBookContent(String bookId) {
+    final trimmed = bookId.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    return _enqueueSidecarWrite('book_content_$trimmed', () async {
+      try {
+        final file = await _getBookContentFile(trimmed);
+        if (await file.exists()) {
+          await file.delete();
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu tệp đã bị xóa trước đó.
       }
     });
   }

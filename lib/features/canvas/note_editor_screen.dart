@@ -18,6 +18,12 @@ import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
 import '../../core/services/app_updater_service.dart';
 import '../../core/services/hardware_service.dart';
+import '../books/book_flip_sound_service.dart';
+import '../books/book_models.dart';
+import '../books/book_page_flip_view.dart';
+import '../books/book_reader_sheets.dart';
+import '../books/book_tts_service.dart';
+import '../books/ebook_import_service.dart';
 import '../chemistry/chemistry_hub_sheet.dart';
 import '../chemistry/widgets/stencil_picker_sheet.dart';
 import '../calculator/casio_880_overlay.dart';
@@ -42,11 +48,13 @@ import 'stroke_engine.dart';
 class NoteEditorScreen extends StatefulWidget {
   final String notebookId;
   final int? initialPageIndex;
+  final bool bookMode;
 
   const NoteEditorScreen({
     super.key,
     required this.notebookId,
     this.initialPageIndex,
+    this.bookMode = false,
   });
 
   @override
@@ -198,6 +206,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   final ValueNotifier<int> _renderedWindowCenterNotifier = ValueNotifier<int>(0);
   bool _isScrubbingPages = false;
   Timer? _scrubPrefetchTimer;
+  BookTextContent? _bookTextContent;
+  String? _loadedBookContentId;
+  bool _isLoadingBookContent = false;
+  bool _isReformattingEbook = false;
   Timer? _viewportSaveDebounceTimer;
   bool _useExplicitInitialPage = false;
   bool _viewportDirty = false;
@@ -417,8 +429,28 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         _activeTool == EditorTool.panZoom))));
   }
 
+  bool _isBookMode(Notebook? notebook) =>
+      widget.bookMode || (notebook?.isBook ?? false);
+
+  bool _useVerticalScroll(AppState appState, Notebook? notebook) {
+    if (_isBookMode(notebook)) {
+      return appState.bookViewMode == BookViewMode.scroll;
+    }
+    return appState.verticalContinuousScroll;
+  }
+
+  bool _isAllowedBookTool(EditorTool tool) {
+    return tool.isPenFamily ||
+        tool == EditorTool.highlighter ||
+        tool == EditorTool.lasso ||
+        tool == EditorTool.laserPointer ||
+        tool == EditorTool.textBox ||
+        tool == EditorTool.panZoom;
+  }
+
   int _computeViewportGateSignature() {
     int sig = 0;
+    final Notebook? nb = _appStateRef.getNotebookById(_activeNotebookId);
     if (_stylusBlocksViewport) sig |= 1 << 0;
     if (_computeAllowZoomPan(_appStateRef)) sig |= 1 << 1;
     if (_activeTouchPointers.length >= 2) sig |= 1 << 2;
@@ -427,7 +459,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_isOverlayDragging) sig |= 1 << 5;
     if (_overlayTouchPointers.isNotEmpty) sig |= 1 << 6;
     if (_appStateRef.freePaperMovement) sig |= 1 << 7;
-    if (_appStateRef.verticalContinuousScroll) sig |= 1 << 8;
+    if (_useVerticalScroll(_appStateRef, nb)) sig |= 1 << 8;
+    if (_isStylusDown) sig |= 1 << 9;
+    if (_isDrawingPointerDown) sig |= 1 << 10;
+    if (_stylusPanMode) sig |= 1 << 11;
+    if (_isBookMode(nb) && _appStateRef.bookViewMode == BookViewMode.flip) {
+      sig |= 1 << 12;
+    }
     return sig;
   }
 
@@ -944,6 +982,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     // Restore user's last-used writing tool, color, size, opacity, smoothing & eraser size
     _lastPenTool = _editorToolFromStrokeTool(appState.lastPenTool);
     _activeTool = _lastPenTool;
+    if (_isBookMode(initialNb)) {
+      if (!_isAllowedBookTool(_activeTool)) {
+        _activeTool = _lastPenTool;
+      }
+      unawaited(BookFlipSoundService.instance.preload());
+      if (initialNb != null) {
+        unawaited(_ensureBookTextContentLoaded(initialNb));
+      }
+    }
     _penColor = Color(appState.lastPenColorValue);
     _penWidth = appState.lastPenWidth;
     _penOpacity = appState.lastPenOpacity;
@@ -1060,6 +1107,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_isAudioPlaying || _isRecordingAudio || _playingAudioId != null) {
       HardwareService.instance.stopAudio();
     }
+    unawaited(BookTtsService.instance.stop());
     _lassoController.removeListener(_onLassoChanged);
     _lassoController.dispose();
     _laserController.dispose();
@@ -1223,7 +1271,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       offsetX = m.getTranslation().x;
       offsetY = m.getTranslation().y;
       zoomScale = scale;
-    } else if (_appStateRef.verticalContinuousScroll) {
+    } else if (_useVerticalScroll(_appStateRef, nb)) {
       final Matrix4 m = _transformController.value;
       final double scale = m.getMaxScaleOnAxis().clamp(0.35, 4.0).toDouble();
       offsetX = m.getTranslation().x;
@@ -1450,8 +1498,21 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       _cropDraftNotifier.value = null;
       _selectedStencilId = null;
       _activeStrokeNotifier.value = null;
+      _bookTextContent = null;
+      _loadedBookContentId = null;
+      _isLoadingBookContent = false;
+      if (_isBookMode(targetNb) && !_isAllowedBookTool(_activeTool)) {
+        _activeTool = _lastPenTool;
+      }
       _repaintVersion++;
     });
+    unawaited(BookTtsService.instance.stop());
+    if (_isBookMode(targetNb)) {
+      unawaited(BookFlipSoundService.instance.preload());
+      if (targetNb != null) {
+        unawaited(_ensureBookTextContentLoaded(targetNb));
+      }
+    }
     if (_horizontalPageController.hasClients) {
       _horizontalPageController.jumpToPage(targetStartPage);
     }
@@ -1462,15 +1523,266 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _closeNotebookTab(String notebookId) {
     final appState = context.read<AppState>();
-    final open = appState.openNotebooks;
+    final currentNb = _getNotebook(context, listen: false);
+    final bool isBook = _isBookMode(currentNb);
+    final open = appState.openNotebooks
+        .where((n) => isBook ? n.isBook : !n.isBook)
+        .toList();
     if (open.length <= 1) return;
     appState.closeTab(notebookId);
     if (notebookId == _activeNotebookId) {
-      final remaining = appState.openNotebooks;
+      final remaining = appState.openNotebooks
+          .where((n) => isBook ? n.isBook : !n.isBook)
+          .toList();
       if (remaining.isNotEmpty) {
         _switchNotebookTab(remaining.first.id);
       }
     }
+  }
+
+  void _switchBookViewMode(BookViewMode nextMode, Notebook notebook) {
+    final appState = context.read<AppState>();
+    if (appState.bookViewMode == nextMode) return;
+    _stopScrollFling();
+    _commitActiveTextEdit();
+    final int targetPage = notebook.pages.isEmpty
+        ? 0
+        : _currentPageIndex.clamp(0, notebook.pages.length - 1).toInt();
+    appState.setBookViewMode(nextMode);
+    if (nextMode == BookViewMode.flip) {
+      if (!_horizontalPageController.hasClients) {
+        _horizontalPageController.dispose();
+        _horizontalPageController = PageController(initialPage: targetPage);
+      }
+      setState(() {
+        _syncCurrentPageIndex(targetPage);
+        _renderedWindowCenterNotifier.value = targetPage;
+      });
+      _bumpViewportGate();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_horizontalPageController.hasClients) {
+          _horizontalPageController.jumpToPage(targetPage);
+        }
+      });
+    } else {
+      setState(() {
+        _syncCurrentPageIndex(targetPage);
+        _renderedWindowCenterNotifier.value = targetPage;
+        _verticalCenteredOnce = false;
+        _useExplicitInitialPage = true;
+      });
+      _bumpViewportGate();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final liveNb = _getNotebook(context, listen: false);
+        if (liveNb != null &&
+            _useVerticalScroll(context.read<AppState>(), liveNb)) {
+          _jumpToPage(targetPage);
+        }
+      });
+    }
+    _prewarmActiveDrawingPage(notebook, targetPage);
+    _prefetchNearbyPdfPages(notebook);
+    _scheduleSaveViewportState();
+  }
+
+  Future<BookTextContent?> _ensureBookTextContentLoaded(
+    Notebook notebook,
+  ) async {
+    if (!_isBookMode(notebook)) return null;
+    if (_loadedBookContentId == notebook.id) return _bookTextContent;
+    if (_isLoadingBookContent) return _bookTextContent;
+    _isLoadingBookContent = true;
+    try {
+      final loaded = await _appStateRef.loadBookTextContent(notebook.id);
+      if (mounted && _activeNotebookId == notebook.id) {
+        setState(() {
+          _bookTextContent = loaded;
+          _loadedBookContentId = notebook.id;
+        });
+      }
+      return loaded;
+    } catch (_) {
+      return _bookTextContent;
+    } finally {
+      _isLoadingBookContent = false;
+    }
+  }
+
+  Future<void> _openBookAppearanceSheet(Notebook notebook) async {
+    final appState = context.read<AppState>();
+    if (_loadedBookContentId != notebook.id) {
+      await _ensureBookTextContentLoaded(notebook);
+    }
+    if (!mounted) return;
+    final hasReflowable = _bookTextContent?.chapters.isNotEmpty ?? false;
+    await showBookAppearanceSheet(
+      context: context,
+      appState: appState,
+      hasReflowableChapters: hasReflowable,
+      onReformatEbook: () => _handleReformatEbook(notebook),
+    );
+  }
+
+  Future<void> _openBookTocAndToolsSheet(Notebook notebook) async {
+    final appState = context.read<AppState>();
+    if (_loadedBookContentId != notebook.id) {
+      await _ensureBookTextContentLoaded(notebook);
+    }
+    if (!mounted) return;
+    final int safeIdx = notebook.pages.isEmpty
+        ? 0
+        : _currentPageIndex.clamp(0, notebook.pages.length - 1).toInt();
+    await showBookTocAndToolsSheet(
+      context: context,
+      appState: appState,
+      book: notebook,
+      currentPageIndex: safeIdx,
+      textContent: _bookTextContent,
+      onJumpToPage: _jumpToPage,
+      onCreateNoteFromExcerpt: (excerpt, targetNotebookId) =>
+          _handleCreateNoteFromExcerpt(notebook, excerpt, targetNotebookId),
+    );
+  }
+
+  Future<void> _handleReformatEbook(Notebook notebook) async {
+    if (_isReformattingEbook) return;
+    final appState = context.read<AppState>();
+    final content =
+        _bookTextContent ?? await _ensureBookTextContentLoaded(notebook);
+    if (!mounted) return;
+    if (content == null || content.chapters.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Sách PDF gốc giữ nguyên bố cục trang cố định.'),
+        ),
+      );
+      return;
+    }
+
+    _isReformattingEbook = true;
+    final progressBar = PdfImportBottomProgressOverlay();
+    progressBar.show(
+      context,
+      title: 'Đang dàn lại bố cục sách',
+    );
+    try {
+      final liveBook = appState.getNotebookById(notebook.id) ?? notebook;
+      final oldPdfPaths = <String>{
+        for (final p in liveBook.pages)
+          if (p.pdfBackgroundPath != null && p.pdfBackgroundPath!.isNotEmpty)
+            p.pdfBackgroundPath!,
+      };
+
+      final reformatted = await EbookImportService().reformatEbook(
+        existingBook: liveBook,
+        existingContent: content,
+        theme: appState.bookReadingTheme,
+        fontFamily: appState.bookFontFamily,
+        fontSize: appState.bookFontSize,
+        lineHeight: appState.bookLineHeight,
+        horizontalMargin: appState.bookHorizontalMargin,
+        onProgress: (cur, total, stage) {
+          progressBar.update(cur, total, stage);
+        },
+      );
+
+      await appState.replaceNotebookPages(liveBook.id, reformatted.pages);
+      await appState.saveBookTextContent(reformatted.content);
+
+      final newPdfPaths = <String>{
+        for (final p in reformatted.pages)
+          if (p.pdfBackgroundPath != null && p.pdfBackgroundPath!.isNotEmpty)
+            p.pdfBackgroundPath!,
+      };
+      for (final oldPath in oldPdfPaths) {
+        if (!newPdfPaths.contains(oldPath)) {
+          final removed = _pdfImageCache.remove(oldPath);
+          if (removed != null) {
+            try {
+              removed.dispose();
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (!mounted) return;
+      final int clampedPage = reformatted.pages.isEmpty
+          ? 0
+          : _currentPageIndex
+              .clamp(0, reformatted.pages.length - 1)
+              .toInt();
+      setState(() {
+        _bookTextContent = reformatted.content;
+        _loadedBookContentId = liveBook.id;
+        _syncCurrentPageIndex(clampedPage);
+        _renderedWindowCenterNotifier.value = clampedPage;
+        _repaintVersion++;
+      });
+      if (!_useVerticalScroll(appState, liveBook) &&
+          _horizontalPageController.hasClients) {
+        _horizontalPageController.jumpToPage(clampedPage);
+      }
+      final updatedBook = appState.getNotebookById(liveBook.id);
+      if (updatedBook != null) {
+        _prefetchNearbyPdfPages(updatedBook);
+      }
+      _scheduleSaveViewportState();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã cập nhật bố cục chữ & màu nền cho sách'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không thể dàn lại trang sách: $e')),
+        );
+      }
+    } finally {
+      progressBar.hide();
+      _isReformattingEbook = false;
+    }
+  }
+
+  Future<void> _handleCreateNoteFromExcerpt(
+    Notebook notebook,
+    String excerpt,
+    String? targetNotebookId,
+  ) async {
+    final appState = context.read<AppState>();
+    final int pageNum = notebook.pages.isEmpty
+        ? 1
+        : _currentPageIndex.clamp(0, notebook.pages.length - 1).toInt() + 1;
+    final created = await appState.createNoteFromBookExcerpt(
+      bookTitle: notebook.title,
+      pageNumber: pageNum,
+      excerpt: excerpt,
+      targetNotebookId: targetNotebookId,
+    );
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text('Đã tạo trang ghi chú trong "${created.title}"'),
+        action: SnackBarAction(
+          label: 'Mở ghi chú',
+          onPressed: () {
+            if (!mounted) return;
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => NoteEditorScreen(
+                  notebookId: created.id,
+                  initialPageIndex: math.max(0, created.pages.length - 1),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
   }
 
   void _ensureVerticalLayoutCache(Notebook notebook) {
@@ -1539,7 +1851,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       isLandscape: page.isLandscape,
       isInfiniteWhiteboard: page.isInfiniteWhiteboard,
     );
-    if (appState.verticalContinuousScroll) {
+    if (_useVerticalScroll(appState, notebook)) {
       final int pageIdx = notebook.pages.indexWhere((p) => p.id == page.id);
       if (pageIdx < 0) return null;
       final double pageTopY = _pageTopOffsetY(notebook, pageIdx);
@@ -1586,8 +1898,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _renderedWindowCenterNotifier.value = clampedIdx;
     _prewarmActiveDrawingPage(notebook, clampedIdx);
     _scheduleSaveViewportState();
-    if (!appState.verticalContinuousScroll &&
-        _horizontalPageController.hasClients) {
+    final bool useVertical = _useVerticalScroll(appState, notebook);
+    if (!useVertical && _horizontalPageController.hasClients) {
       if ((clampedIdx - prevIdx).abs() > 3) {
         _horizontalPageController.jumpToPage(clampedIdx);
       } else {
@@ -1597,7 +1909,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           curve: Curves.easeOutCubic,
         );
       }
-    } else if (appState.verticalContinuousScroll && !notebook.isWhiteboard) {
+    } else if (useVertical && !notebook.isWhiteboard) {
       final m = _transformController.value;
       final double scale = m.getMaxScaleOnAxis().clamp(0.5, 4.0);
       final double maxPageW = _maxVerticalPageWidth(notebook);
@@ -3061,7 +3373,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (notebook.pages.length == 1 ||
         notebook.isWhiteboard ||
         notebook.pages.first.isInfiniteWhiteboard ||
-        !_appStateRef.verticalContinuousScroll ||
+        !_useVerticalScroll(_appStateRef, notebook) ||
         _editorViewportSize.height <= 0) {
       final int idx = _currentPageIndex.clamp(0, notebook.pages.length - 1);
       return (page: notebook.pages[idx], index: idx);
@@ -3122,7 +3434,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       // In continuous vertical layout, accumulate Y offset of preceding pages + 14px gaps + 18px top padding
       double pageTopY = 18.0;
       if (notebook != null &&
-          context.read<AppState>().verticalContinuousScroll) {
+          _useVerticalScroll(context.read<AppState>(), notebook)) {
         for (int i = 0; i < pageIdx && i < notebook.pages.length; i++) {
           final p = notebook.pages[i];
           pageTopY += PaperMetrics.pageSize(isLandscape: p.isLandscape).height +
@@ -4817,7 +5129,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
 
     final appState = _appStateRef;
-    if (!appState.verticalContinuousScroll) {
+    if (!_useVerticalScroll(appState, nb)) {
       _stopScrollFling();
       return;
     }
@@ -4884,7 +5196,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       _prefetchNearbyPdfPages(notebook);
     }
 
-    if (!updatePullOverscroll) return;
+    if (!updatePullOverscroll || _isBookMode(notebook)) {
+      if (_pullAddProgressNotifier.value != 0.0) {
+        _pullAddProgressNotifier.value = 0.0;
+      }
+      return;
+    }
     final contentBottom = ty + totalContentHeight * scale;
     final thresholdY = viewportSize.height - 50.0;
     if (contentBottom < thresholdY) {
@@ -4903,6 +5220,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   void _finishPullToAddIfReady(Notebook notebook) {
     final progress = _pullAddProgressNotifier.value;
     _pullAddProgressNotifier.value = 0.0;
+    if (_isBookMode(notebook)) return;
     if (progress >= 0.85 && notebook.pages.isNotEmpty && !_isAddingPullPage) {
       _handlePullAddPage(notebook, notebook.pages.last);
     }
@@ -6143,7 +6461,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                   _renderedWindowCenterNotifier.value =
                                       _currentPageIndex;
                                   _scheduleSaveViewportState();
-                                  if (!appState.verticalContinuousScroll &&
+                                  if (!_useVerticalScroll(
+                                          appState, liveNotebook) &&
                                       _horizontalPageController.hasClients) {
                                     _horizontalPageController
                                         .jumpToPage(_currentPageIndex);
@@ -6364,8 +6683,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final appState = context.watch<AppState>();
     final notebook = appState.getNotebookById(_activeNotebookId);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final backdrop =
-        isDark ? EditorColors.obsidianBg : EditorColors.lightBackdrop;
+    final bool isBookBackdrop = _isBookMode(notebook);
+    final backdrop = isBookBackdrop
+        ? appState.bookReadingTheme.backdropColor
+        : (isDark ? EditorColors.obsidianBg : EditorColors.lightBackdrop);
 
     if (notebook == null) {
       return Scaffold(
@@ -6393,8 +6714,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       );
     }
 
-    final openTabs = appState.openNotebooks.isNotEmpty
-        ? appState.openNotebooks
+    final bool isBook = _isBookMode(notebook);
+    final bool useVerticalScroll = _useVerticalScroll(appState, notebook);
+    final List<Notebook> matchingOpenTabs = appState.openNotebooks
+        .where((n) => isBook ? n.isBook : !n.isBook)
+        .toList();
+    final List<Notebook> openTabs = matchingOpenTabs.isNotEmpty
+        ? (matchingOpenTabs.any((n) => n.id == notebook.id)
+            ? matchingOpenTabs
+            : [...matchingOpenTabs, notebook])
         : [notebook];
     final currentIdx = _currentPageIndex.clamp(0, notebook.pages.length - 1);
     // Unified viewport pan/zoom gating (v3.5.0):
@@ -6455,9 +6783,14 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           _pushNotebookPagesUndo(notebook);
           await appState.deletePage(notebook.id, currentPage.id);
           if (mounted) {
+            final int nextIdx = math.max(0, currentIdx - 1);
             setState(
-              () => _syncCurrentPageIndex(math.max(0, currentIdx - 1)),
+              () => _syncCurrentPageIndex(nextIdx),
             );
+            if (!_useVerticalScroll(appState, notebook) &&
+                _horizontalPageController.hasClients) {
+              _horizontalPageController.jumpToPage(nextIdx);
+            }
           }
         },
         onImportPdf: () => _handleImportPdf(notebook),
@@ -6503,6 +6836,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 : EditorTool.textBox;
           });
         },
+        bookMode: isBook,
+        onChangeBookViewMode: (mode) => _switchBookViewMode(mode, notebook),
+        onOpenBookAppearance:
+            isBook ? () => unawaited(_openBookAppearanceSheet(notebook)) : null,
+        onOpenBookTocTools: isBook
+            ? () => unawaited(_openBookTocAndToolsSheet(notebook))
+            : null,
       ),
       body: Column(
         children: [
@@ -6514,6 +6854,26 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 EditorTabBar(
                   openNotebooks: openTabs,
                   activeNotebookId: notebook.id,
+                  bookMode: isBook,
+                  bookViewMode: appState.bookViewMode,
+                  onToggleBookViewMode: () => _switchBookViewMode(
+                    appState.bookViewMode == BookViewMode.flip
+                        ? BookViewMode.scroll
+                        : BookViewMode.flip,
+                    notebook,
+                  ),
+                  bookFlipSoundEnabled: appState.bookFlipSoundEnabled,
+                  onToggleBookFlipSound: () => appState
+                      .setBookFlipSoundEnabled(!appState.bookFlipSoundEnabled),
+                  isCurrentPageBookmarked: currentPage.isBookmarked,
+                  onToggleBookmarkQuick: () =>
+                      appState.toggleBookmark(notebook.id, currentPage.id),
+                  onOpenBookAppearance: isBook
+                      ? () => unawaited(_openBookAppearanceSheet(notebook))
+                      : null,
+                  onOpenBookTocTools: isBook
+                      ? () => unawaited(_openBookTocAndToolsSheet(notebook))
+                      : null,
                   onBack: () {
                     _commitActiveTextEdit();
                     _saveCurrentViewportState(flushImmediately: true);
@@ -6537,6 +6897,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
           // Row 2: Sleek Monochrome Vector Tool Bar (No 3 quick-width squiggles)
           EditorToolBar(
+            bookMode: isBook,
             activeTool: _activeTool,
             lastPenTool: _lastPenTool,
             activeColor: _effectiveColor,
@@ -6823,7 +7184,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 if (!_verticalCenteredOnce &&
                     !currentPage.isInfiniteWhiteboard &&
                     !notebook.isWhiteboard &&
-                    appState.verticalContinuousScroll &&
+                    useVerticalScroll &&
                     vpSize.width > 0) {
                   _verticalCenteredOnce = true;
                   final maxPageW = _maxVerticalPageWidth(notebook);
@@ -6906,7 +7267,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                 final bool useSmartVerticalPan =
                     !currentPage.isInfiniteWhiteboard &&
                         !notebook.isWhiteboard &&
-                        appState.verticalContinuousScroll;
+                        useVerticalScroll;
 
                 return Listener(
                   behavior: HitTestBehavior.translucent,
@@ -7399,10 +7760,82 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         currentIdx,
                         appState,
                       )
-                    else if (appState.verticalContinuousScroll)
+                    else if (isBook && appState.bookViewMode == BookViewMode.flip)
                       ValueListenableBuilder<int>(
                         valueListenable: _viewportGateNotifier,
-                        child: _buildVerticalContinuousPages(notebook),
+                        builder: (_, __, ___) {
+                          final bool canSwipeFlip = (_stylusPanMode ||
+                                  (!_isStylusDown &&
+                                      !_isDrawingPointerDown)) &&
+                              (appState.palmRejectionEnabled ||
+                                  appState.readOnlyMode ||
+                                  _stylusPanMode ||
+                                  _activeTool == EditorTool.panZoom);
+                          final bool allowTapEdgeFlip = appState.readOnlyMode ||
+                              _stylusPanMode ||
+                              _activeTool == EditorTool.panZoom;
+                          return BookPageFlipView(
+                            pageController: _horizontalPageController,
+                            pageCount: notebook.pages.length,
+                            currentPageIndex: currentIdx,
+                            canSwipeFlip: canSwipeFlip,
+                            allowTapEdgeFlip: allowTapEdgeFlip,
+                            isDarkBackdrop: appState.isDarkMode,
+                            customBackdropColor:
+                                appState.bookReadingTheme.backdropColor,
+                            pageReadingTintColor:
+                                appState.bookReadingTheme.pdfTintColor,
+                            onPageChanged: (i) {
+                              setState(() {
+                                _syncCurrentPageIndex(i);
+                              });
+                              _renderedWindowCenterNotifier.value = i;
+                              _prewarmActiveDrawingPage(notebook, i);
+                              _prefetchNearbyPdfPages(notebook);
+                              _scheduleSaveViewportState();
+                            },
+                            onFlipSoundTrigger: (forward, intensity) {
+                              unawaited(
+                                BookFlipSoundService.instance.playFlip(
+                                  enabled: appState.bookFlipSoundEnabled,
+                                  volume: appState.bookFlipSoundVolume,
+                                  forward: forward,
+                                  intensity: intensity,
+                                ),
+                              );
+                            },
+                            pageBuilder: (ctx, i) {
+                              final int safeI = i
+                                  .clamp(0, notebook.pages.length - 1)
+                                  .toInt();
+                              return _buildSinglePageCanvas(
+                                notebook,
+                                notebook.pages[safeI],
+                                safeI,
+                              );
+                            },
+                            pageSizeForIndex: (i) {
+                              final int safeI = i
+                                  .clamp(0, notebook.pages.length - 1)
+                                  .toInt();
+                              final p = notebook.pages[safeI];
+                              return PaperMetrics.pageSize(
+                                isLandscape: p.isLandscape,
+                                isInfiniteWhiteboard: p.isInfiniteWhiteboard,
+                              );
+                            },
+                          );
+                        },
+                      )
+                    else if (useVerticalScroll)
+                      ValueListenableBuilder<int>(
+                        valueListenable: _viewportGateNotifier,
+                        child: _buildVerticalContinuousPages(
+                          notebook,
+                          bookReadingTint: isBook
+                              ? appState.bookReadingTheme.pdfTintColor
+                              : null,
+                        ),
                         builder: (_, __, cachedPages) {
                           final bool blocked = _stylusBlocksViewport;
                           final bool allowPan = _computeAllowZoomPan(appState);
@@ -7497,7 +7930,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                       ),
 
                     // Pull-down-to-add-new-page animated spring pill (vertical continuous mode)
-                    if (appState.verticalContinuousScroll &&
+                    if (useVerticalScroll &&
+                        !isBook &&
                         !currentPage.isInfiniteWhiteboard &&
                         !notebook.isWhiteboard)
                       Positioned(
@@ -8038,7 +8472,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                           ((localDy - trackTop) / trackHeight).clamp(0.0, 1.0);
                       final int targetPage =
                           (nextFrac * (pageCount - 1)).round();
-                      if (appState.verticalContinuousScroll) {
+                      if (useVerticalScroll) {
                         final m = _transformController.value;
                         final scale = m.getMaxScaleOnAxis().clamp(0.5, 4.0);
                         final tx = m.getTranslation().x;
@@ -8573,7 +9007,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                       () {
                         NotePage? ownerPage;
                         ImageElement? selImg;
-                        if (!appState.verticalContinuousScroll &&
+                        if (!useVerticalScroll &&
                             !notebook.isWhiteboard &&
                             !currentPage.isInfiniteWhiteboard) {
                           for (final e in currentPage.imageElements) {
@@ -9066,7 +9500,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     );
   }
 
-  Widget _buildVerticalContinuousPages(Notebook notebook) {
+  Widget _buildVerticalContinuousPages(
+    Notebook notebook, {
+    Color? bookReadingTint,
+  }) {
     // No nested SingleChildScrollView fighting InteractiveViewer!
     // One unified InteractiveViewer handles 144fps 1-finger scroll & 2-finger pinch-zoom cleanly.
     final int liveRadius = _initialTransitionSettled ? 3 : 1;
@@ -9083,7 +9520,26 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               KeyedSubtree(
                 key: ValueKey('page_${notebook.pages[i].id}'),
                 child: (!useWindowing || (i - windowCenter).abs() <= liveRadius)
-                    ? _buildSinglePageCanvas(notebook, notebook.pages[i], i)
+                    ? (bookReadingTint != null
+                        ? Stack(
+                            children: [
+                              _buildSinglePageCanvas(
+                                notebook,
+                                notebook.pages[i],
+                                i,
+                              ),
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: ColoredBox(color: bookReadingTint),
+                                ),
+                              ),
+                            ],
+                          )
+                        : _buildSinglePageCanvas(
+                            notebook,
+                            notebook.pages[i],
+                            i,
+                          ))
                     : () {
                         final phSize = PaperMetrics.pageSize(
                           isLandscape: notebook.pages[i].isLandscape,
@@ -9105,38 +9561,40 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               ),
               if (i < notebook.pages.length - 1) const SizedBox(height: 14),
             ],
-            const SizedBox(height: 18),
-            GestureDetector(
-              onTap: () => _handlePullAddPage(notebook, notebook.pages.last),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-                decoration: BoxDecoration(
-                  color: EditorColors.obsidianSurface.withAlpha(200),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: Colors.white12),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.add_circle_outline_rounded,
-                      size: 16,
-                      color: EditorColors.activeBlue,
-                    ),
-                    SizedBox(width: 8),
-                    Text(
-                      'Chạm để thêm trang mới',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white70,
+            if (!_isBookMode(notebook)) ...[
+              const SizedBox(height: 18),
+              GestureDetector(
+                onTap: () => _handlePullAddPage(notebook, notebook.pages.last),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: EditorColors.obsidianSurface.withAlpha(200),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.add_circle_outline_rounded,
+                        size: 16,
+                        color: EditorColors.activeBlue,
                       ),
-                    ),
-                  ],
+                      SizedBox(width: 8),
+                      Text(
+                        'Chạm để thêm trang mới',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
+            ],
             const SizedBox(height: 36),
           ],
         ),

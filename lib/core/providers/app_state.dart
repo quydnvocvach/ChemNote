@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../features/books/book_models.dart';
 import '../models/drawing_elements.dart';
 import '../models/folder.dart';
 import '../models/note_page.dart';
@@ -117,6 +118,16 @@ class AppState extends ChangeNotifier {
   bool _scribbleToErase = false;
   bool _holdToSnapShape = true;
 
+  // Tùy chọn không gian Sách (Book World & Reader)
+  BookViewMode _bookViewMode = BookViewMode.flip;
+  bool _bookFlipSoundEnabled = true;
+  double _bookFlipSoundVolume = 0.85;
+  BookReadingTheme _bookReadingTheme = BookReadingTheme.cream;
+  BookFontFamily _bookFontFamily = BookFontFamily.serif;
+  double _bookFontSize = 18.0;
+  double _bookLineHeight = 1.65;
+  double _bookHorizontalMargin = 48.0;
+
   /// Hook tùy chọn để SyncManager đồng bộ khi sổ tay thay đổi hoặc bị xóa.
   Future<void> Function(Notebook notebook)? onNotebookChangedForSync;
   Future<void> Function(String notebookId)? onNotebookDeletedForSync;
@@ -144,16 +155,35 @@ class AppState extends ChangeNotifier {
   LocalStorageService get storage => _storage;
   List<Folder> get folders => List.unmodifiable(_folders);
   List<Notebook> get notebooks => List.unmodifiable(_notebooks);
-  List<Notebook> get activeNotebooks =>
-      List.unmodifiable(_notebooks.where((n) => !n.isTrashed));
+  List<Notebook> get activeNotebooks => List.unmodifiable(
+        _notebooks.where((n) => !n.isTrashed && !n.isBook),
+      );
   List<Notebook> get favoriteNotebooks => List.unmodifiable(
-        _notebooks.where((n) => !n.isTrashed && n.isFavorite),
+        _notebooks.where((n) => !n.isTrashed && !n.isBook && n.isFavorite),
       );
   List<Notebook> get lockedNotebooks => List.unmodifiable(
-        _notebooks.where((n) => !n.isTrashed && n.isLocked),
+        _notebooks.where((n) => !n.isTrashed && !n.isBook && n.isLocked),
       );
-  List<Notebook> get trashedNotebooks =>
-      List.unmodifiable(_notebooks.where((n) => n.isTrashed));
+  List<Notebook> get trashedNotebooks => List.unmodifiable(
+        _notebooks.where((n) => n.isTrashed && !n.isBook),
+      );
+
+  List<Notebook> get activeBooks {
+    final result = _notebooks.where((n) => !n.isTrashed && n.isBook).toList();
+    result.sort(_compareByLastOpened);
+    return List.unmodifiable(result);
+  }
+
+  List<Notebook> get favoriteBooks {
+    final result = _notebooks
+        .where((n) => !n.isTrashed && n.isBook && n.isFavorite)
+        .toList();
+    result.sort(_compareByLastOpened);
+    return List.unmodifiable(result);
+  }
+
+  List<Notebook> get trashedBooks =>
+      List.unmodifiable(_notebooks.where((n) => n.isTrashed && n.isBook));
 
   List<String> get openNotebookIds => List.unmodifiable(_openNotebookIds);
   List<Notebook> get openNotebooks {
@@ -208,6 +238,14 @@ class AppState extends ChangeNotifier {
   bool get keepScreenAwake => _keepScreenAwake;
   bool get scribbleToErase => _scribbleToErase;
   bool get holdToSnapShape => _holdToSnapShape;
+  BookViewMode get bookViewMode => _bookViewMode;
+  bool get bookFlipSoundEnabled => _bookFlipSoundEnabled;
+  double get bookFlipSoundVolume => _bookFlipSoundVolume;
+  BookReadingTheme get bookReadingTheme => _bookReadingTheme;
+  BookFontFamily get bookFontFamily => _bookFontFamily;
+  double get bookFontSize => _bookFontSize;
+  double get bookLineHeight => _bookLineHeight;
+  double get bookHorizontalMargin => _bookHorizontalMargin;
 
   void setThemeMode(ThemeMode mode) {
     if (_themeMode == mode) return;
@@ -327,6 +365,66 @@ class AppState extends ChangeNotifier {
     _persistPrefsMap();
   }
 
+  void setBookViewMode(BookViewMode mode) {
+    if (_bookViewMode == mode) return;
+    _bookViewMode = mode;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookFlipSoundEnabled(bool enabled) {
+    if (_bookFlipSoundEnabled == enabled) return;
+    _bookFlipSoundEnabled = enabled;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookFlipSoundVolume(double volume) {
+    final clamped = volume.clamp(0.0, 1.0).toDouble();
+    if ((_bookFlipSoundVolume - clamped).abs() < 0.005) return;
+    _bookFlipSoundVolume = clamped;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookReadingTheme(BookReadingTheme theme) {
+    if (_bookReadingTheme == theme) return;
+    _bookReadingTheme = theme;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookFontFamily(BookFontFamily family) {
+    if (_bookFontFamily == family) return;
+    _bookFontFamily = family;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookFontSize(double size) {
+    final clamped = size.clamp(13.0, 28.0).toDouble();
+    if ((_bookFontSize - clamped).abs() < 0.05) return;
+    _bookFontSize = clamped;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookLineHeight(double height) {
+    final clamped = height.clamp(1.2, 2.2).toDouble();
+    if ((_bookLineHeight - clamped).abs() < 0.01) return;
+    _bookLineHeight = clamped;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
+  void setBookHorizontalMargin(double margin) {
+    final clamped = margin.clamp(20.0, 96.0).toDouble();
+    if ((_bookHorizontalMargin - clamped).abs() < 0.25) return;
+    _bookHorizontalMargin = clamped;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
   void _persistPrefsMap() {
     unawaited(
       _storage.savePenPrefs({
@@ -357,6 +455,14 @@ class AppState extends ChangeNotifier {
         'quickGesturesEnabled': _quickGesturesEnabled,
         'mPencilDoubleTapEraser': _mPencilDoubleTapEraser,
         'keepScreenAwake': _keepScreenAwake,
+        'bookViewMode': _bookViewMode.storageValue,
+        'bookFlipSoundEnabled': _bookFlipSoundEnabled,
+        'bookFlipSoundVolume': _bookFlipSoundVolume,
+        'bookReadingTheme': _bookReadingTheme.storageValue,
+        'bookFontFamily': _bookFontFamily.storageValue,
+        'bookFontSize': _bookFontSize,
+        'bookLineHeight': _bookLineHeight,
+        'bookHorizontalMargin': _bookHorizontalMargin,
       }),
     );
   }
@@ -805,6 +911,37 @@ class AppState extends ChangeNotifier {
                 _mPencilDoubleTapEraser;
         _keepScreenAwake =
             penPrefs['keepScreenAwake'] as bool? ?? _keepScreenAwake;
+        if (penPrefs.containsKey('bookViewMode')) {
+          _bookViewMode = BookViewModeX.fromStorage(penPrefs['bookViewMode']);
+        }
+        _bookFlipSoundEnabled =
+            penPrefs['bookFlipSoundEnabled'] as bool? ?? _bookFlipSoundEnabled;
+        _bookFlipSoundVolume =
+            ((penPrefs['bookFlipSoundVolume'] as num?)?.toDouble() ??
+                    _bookFlipSoundVolume)
+                .clamp(0.0, 1.0)
+                .toDouble();
+        if (penPrefs.containsKey('bookReadingTheme')) {
+          _bookReadingTheme =
+              BookReadingThemeX.fromStorage(penPrefs['bookReadingTheme']);
+        }
+        if (penPrefs.containsKey('bookFontFamily')) {
+          _bookFontFamily =
+              BookFontFamilyX.fromStorage(penPrefs['bookFontFamily']);
+        }
+        _bookFontSize = ((penPrefs['bookFontSize'] as num?)?.toDouble() ??
+                _bookFontSize)
+            .clamp(13.0, 28.0)
+            .toDouble();
+        _bookLineHeight = ((penPrefs['bookLineHeight'] as num?)?.toDouble() ??
+                _bookLineHeight)
+            .clamp(1.2, 2.2)
+            .toDouble();
+        _bookHorizontalMargin =
+            ((penPrefs['bookHorizontalMargin'] as num?)?.toDouble() ??
+                    _bookHorizontalMargin)
+                .clamp(20.0, 96.0)
+                .toDouble();
         if (_keepScreenAwake) {
           unawaited(HardwareService.instance.setKeepScreenOn(true));
         }
@@ -863,7 +1000,10 @@ class AppState extends ChangeNotifier {
     final targetIds = <String>{folderId, ...getDescendantFolderIds(folderId)};
     int count = 0;
     for (final nb in _notebooks) {
-      if (!nb.isTrashed && nb.folderId != null && targetIds.contains(nb.folderId)) {
+      if (!nb.isTrashed &&
+          !nb.isBook &&
+          nb.folderId != null &&
+          targetIds.contains(nb.folderId)) {
         count++;
       }
     }
@@ -878,7 +1018,7 @@ class AppState extends ChangeNotifier {
 
   List<Notebook> getNotebooksInFolder(String? folderId) {
     final result = _notebooks
-        .where((n) => !n.isTrashed && n.folderId == folderId)
+        .where((n) => !n.isTrashed && !n.isBook && n.folderId == folderId)
         .toList();
     result.sort(_compareByLastOpened);
     return result;
@@ -1037,6 +1177,204 @@ class AppState extends ChangeNotifier {
     return notebook;
   }
 
+  Future<Notebook> createBook({
+    required String title,
+    String? author,
+    required List<NotePage> pages,
+    String coverStyle = 'classic',
+    int coverColorValue = 0xFF6B3F27,
+    String? customCoverImagePath,
+    bool useFirstPageAsCover = true,
+  }) async {
+    final now = DateTime.now();
+    final cleanedTitle = title.trim().isEmpty ? 'Sách mới' : title.trim();
+    final cleanedAuthor =
+        (author == null || author.trim().isEmpty) ? null : author.trim();
+    final cleanedCoverPath = (customCoverImagePath == null ||
+            customCoverImagePath.trim().isEmpty)
+        ? null
+        : customCoverImagePath.trim();
+    final normalizedPages = [
+      for (int i = 0; i < pages.length; i++) pages[i].copyWith(index: i),
+    ];
+
+    final book = Notebook(
+      id: _uuid.v4(),
+      title: cleanedTitle,
+      coverStyle: coverStyle,
+      coverColorValue: coverColorValue,
+      defaultTemplate: PaperTemplateType.blank,
+      defaultPaperColor: PaperColorType.cream,
+      defaultOrientationLandscape: false,
+      pages: normalizedPages,
+      createdAt: now,
+      updatedAt: now,
+      lastOpenedAt: null,
+      syncStatus: SyncStatus.pendingUpload,
+      customCoverImagePath: cleanedCoverPath,
+      useFirstPageAsCover: useFirstPageAsCover,
+      isBook: true,
+      bookAuthor: cleanedAuthor,
+    );
+
+    _notebooks = [book, ..._notebooks];
+    _notebooks.sort(_compareByLastOpened);
+    await _storage.saveNotebook(book);
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(book);
+    return book;
+  }
+
+  Future<void> updateBookMeta(
+    String bookId, {
+    String? title,
+    String? author,
+    bool clearAuthor = false,
+    String? customCoverImagePath,
+    bool clearCustomCoverImagePath = false,
+    bool? useFirstPageAsCover,
+    int? coverColorValue,
+  }) async {
+    final book = getNotebookById(bookId);
+    if (book == null) return;
+    final cleanedTitle =
+        title != null && title.trim().isNotEmpty ? title.trim() : null;
+    final cleanedAuthor =
+        author != null && author.trim().isNotEmpty ? author.trim() : null;
+    final bool shouldClearAuthor =
+        clearAuthor || (author != null && author.trim().isEmpty);
+    final cleanedCoverPath = customCoverImagePath != null &&
+            customCoverImagePath.trim().isNotEmpty
+        ? customCoverImagePath.trim()
+        : null;
+    final bool shouldClearCover = clearCustomCoverImagePath ||
+        (customCoverImagePath != null && customCoverImagePath.trim().isEmpty);
+
+    final updated = book.copyWith(
+      title: cleanedTitle,
+      bookAuthor: shouldClearAuthor ? null : cleanedAuthor,
+      clearBookAuthor: shouldClearAuthor,
+      customCoverImagePath: shouldClearCover ? null : cleanedCoverPath,
+      clearCustomCoverImagePath: shouldClearCover,
+      useFirstPageAsCover: useFirstPageAsCover,
+      coverColorValue: coverColorValue,
+      syncStatus: SyncStatus.pendingUpload,
+    );
+    await updateNotebook(updated);
+  }
+
+  Future<void> resetBookProgress(String bookId) async {
+    final book = getNotebookById(bookId);
+    if (book == null) return;
+    _pendingSaveTimers.remove(bookId)?.cancel();
+    _pendingSaveNotebooks.remove(bookId);
+    _pendingSaveTriggerSync.remove(bookId);
+    final updated = book.copyWith(
+      lastPageIndex: 0,
+      clearViewportState: true,
+      clearLastOpenedAt: true,
+      updatedAt: DateTime.now(),
+      syncStatus: SyncStatus.pendingUpload,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == bookId ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    await _storage.saveNotebook(updated);
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
+  }
+
+  Future<void> saveBookTextContent(BookTextContent content) async {
+    await _storage.saveBookContent(content.bookId, content.toJson());
+  }
+
+  Future<BookTextContent?> loadBookTextContent(String bookId) async {
+    final raw = await _storage.loadBookContent(bookId);
+    if (raw == null) return null;
+    try {
+      return BookTextContent.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Notebook> createNoteFromBookExcerpt({
+    required String bookTitle,
+    required int pageNumber,
+    required String excerpt,
+    String? targetNotebookId,
+  }) async {
+    final now = DateTime.now();
+    final safeBookTitle = bookTitle.trim().isEmpty ? 'Sách' : bookTitle.trim();
+    final safePageNumber = pageNumber < 1 ? 1 : pageNumber;
+    final cleanedExcerpt = excerpt.trim();
+    final quoteBody =
+        cleanedExcerpt.isEmpty ? 'Trích dẫn từ sách' : cleanedExcerpt;
+    final formattedText =
+        '“$quoteBody”\n\n— Trích từ "$safeBookTitle" (Trang $safePageNumber)';
+    final lineEstimate = (formattedText.length / 44).ceil() +
+        '\n'.allMatches(formattedText).length +
+        2;
+    final boxHeight = (lineEstimate * 26.0).clamp(110.0, 520.0).toDouble();
+
+    final textElement = TextElement(
+      id: _uuid.v4(),
+      x: 56.0,
+      y: 68.0,
+      width: 520.0,
+      height: boxHeight,
+      text: formattedText,
+      fontSize: 17.0,
+      colorValue: 0xFF1F2937,
+    );
+
+    final existingTarget = targetNotebookId != null
+        ? getNotebookById(targetNotebookId)
+        : null;
+    if (existingTarget != null &&
+        !existingTarget.isTrashed &&
+        !existingTarget.isBook) {
+      final newPage = NotePage(
+        id: _uuid.v4(),
+        index: existingTarget.pages.length,
+        templateType: existingTarget.defaultTemplate,
+        paperColor: existingTarget.defaultPaperColor,
+        isLandscape: existingTarget.defaultOrientationLandscape,
+        textElements: [textElement],
+        title: 'Trích từ $safeBookTitle (Tr. $safePageNumber)',
+        updatedAt: now,
+      );
+      final updated = existingTarget.copyWith(
+        pages: [...existingTarget.pages, newPage],
+        lastPageIndex: existingTarget.pages.length,
+        lastOpenedAt: now,
+        updatedAt: now,
+        syncStatus: SyncStatus.pendingUpload,
+      );
+      await updateNotebook(updated);
+      return getNotebookById(updated.id) ?? updated;
+    }
+
+    final firstPage = NotePage(
+      id: _uuid.v4(),
+      index: 0,
+      templateType: PaperTemplateType.sageRibbon,
+      paperColor: PaperColorType.cream,
+      isLandscape: false,
+      textElements: [textElement],
+      title: 'Trích từ $safeBookTitle (Tr. $safePageNumber)',
+      updatedAt: now,
+    );
+    return createNotebook(
+      title: 'Ghi chú: $safeBookTitle',
+      defaultTemplate: PaperTemplateType.sageRibbon,
+      defaultPaperColor: PaperColorType.cream,
+      initialPages: [firstPage],
+    );
+  }
+
   Future<void> updateNotebook(
     Notebook notebook, {
     bool markPendingSync = true,
@@ -1149,6 +1487,7 @@ class AppState extends ChangeNotifier {
     _pendingSaveTriggerSync.remove(notebookId);
     _notebooks = _notebooks.where((n) => n.id != notebookId).toList();
     await _storage.deleteNotebookFile(notebookId);
+    await _storage.deleteBookContent(notebookId);
     _bumpLibraryRevision();
     notifyListeners();
     if (deletedNotebook != null && onNotebookPermanentlyDeletedForSync != null) {
@@ -1267,6 +1606,8 @@ class AppState extends ChangeNotifier {
         isWhiteboard: src.isWhiteboard,
         customCoverImagePath: src.customCoverImagePath,
         useFirstPageAsCover: src.useFirstPageAsCover,
+        isBook: src.isBook,
+        bookAuthor: src.bookAuthor,
       );
       created.add(copy);
     }

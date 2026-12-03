@@ -411,6 +411,88 @@ class HardwareService {
     }
   }
 
+  /// Nạp trước bộ âm thanh lật trang giấy tự nhiên trên Android SoundPool.
+  Future<void> preloadPageFlipSounds() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod<bool>('preloadPageFlipSounds');
+    } on MissingPluginException {
+      // Bỏ qua an toàn trên Web / Desktop / Unit Tests.
+    } on PlatformException {
+      // Bỏ qua lỗi âm thanh không ảnh hưởng trải nghiệm đọc sách.
+    }
+  }
+
+  /// Phát âm thanh lật trang giấy chân thực (3 biến thể lật tiến + 1 biến thể lật lùi).
+  Future<void> playPageFlipSound({
+    bool forward = true,
+    double volume = 0.85,
+    double intensity = 1.0,
+  }) async {
+    if (kIsWeb) return;
+    final clampedVolume = volume.clamp(0.0, 1.0).toDouble();
+    if (clampedVolume <= 0.001) return;
+    final clampedIntensity = intensity.clamp(0.35, 1.5).toDouble();
+    try {
+      await _channel.invokeMethod<bool>('playPageFlipSound', {
+        'forward': forward,
+        'volume': clampedVolume,
+        'intensity': clampedIntensity,
+      });
+    } on MissingPluginException {
+      // Bỏ qua an toàn trên Web / Desktop / Unit Tests.
+    } on PlatformException {
+      // Bỏ qua lỗi âm thanh không ảnh hưởng trải nghiệm đọc sách.
+    }
+  }
+
+  /// Đọc văn bản bằng giọng đọc gốc Android `TextToSpeech` (hỗ trợ tiếng Anh / tiếng Việt).
+  Future<bool> speakText({
+    required String text,
+    String languageCode = 'en-US',
+    double rate = 1.0,
+  }) async {
+    if (kIsWeb || text.trim().isEmpty) return false;
+    final clampedRate = rate.clamp(0.5, 2.0).toDouble();
+    try {
+      final ok = await _channel.invokeMethod<bool>('ttsSpeak', {
+        'text': text,
+        'languageCode': languageCode,
+        'rate': clampedRate,
+      });
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Dừng ngay lập tức phiên đọc giọng nói TTS hiện tại.
+  Future<void> stopSpeaking() async {
+    if (kIsWeb) return;
+    try {
+      await _channel.invokeMethod<void>('ttsStop');
+    } on MissingPluginException {
+      // Bỏ qua an toàn trên Web / Desktop / Unit Tests.
+    } on PlatformException {
+      // Bỏ qua lỗi nền tảng.
+    }
+  }
+
+  /// Kiểm tra xem động cơ Android `TextToSpeech` có đang phát giọng đọc hay không.
+  Future<bool> isSpeaking() async {
+    if (kIsWeb) return false;
+    try {
+      final active = await _channel.invokeMethod<bool>('ttsIsSpeaking');
+      return active ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// Kích hoạt sự kiện gõ đúp bút giả lập phục vụ kiểm thử đơn vị.
   @visibleForTesting
   void emitStylusDoubleTapForTesting() {

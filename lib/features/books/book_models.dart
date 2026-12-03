@@ -1,0 +1,422 @@
+import 'dart:ui' show Color;
+
+import '../../core/models/notebook.dart';
+
+/// Chế độ đọc sách trong Book Reader.
+enum BookViewMode {
+  flip,
+  scroll,
+}
+
+extension BookViewModeX on BookViewMode {
+  String get labelVi {
+    switch (this) {
+      case BookViewMode.flip:
+        return 'Lật trang';
+      case BookViewMode.scroll:
+        return 'Lướt trang';
+    }
+  }
+
+  String get storageValue {
+    switch (this) {
+      case BookViewMode.flip:
+        return 'flip';
+      case BookViewMode.scroll:
+        return 'scroll';
+    }
+  }
+
+  static BookViewMode fromStorage(Object? raw) {
+    if (raw == BookViewMode.scroll) return BookViewMode.scroll;
+    if (raw is String && raw.trim().toLowerCase() == 'scroll') {
+      return BookViewMode.scroll;
+    }
+    return BookViewMode.flip;
+  }
+}
+
+/// Bộ lọc tủ sách trong màn hình Thư viện Sách.
+enum BookShelfFilter {
+  all,
+  reading,
+  favorites,
+  finished,
+}
+
+/// Thông tin tiến độ đọc và ghi chú của một cuốn sách.
+class BookProgressInfo {
+  final int totalPages;
+  final int currentPageIndex;
+  final int currentPageNumber;
+  final double progress;
+  final int percent;
+  final bool isFinished;
+  final bool isReading;
+  final int bookmarkCount;
+  final int annotatedPagesCount;
+
+  const BookProgressInfo({
+    required this.totalPages,
+    required this.currentPageIndex,
+    required this.currentPageNumber,
+    required this.progress,
+    required this.percent,
+    required this.isFinished,
+    required this.isReading,
+    required this.bookmarkCount,
+    required this.annotatedPagesCount,
+  });
+
+  factory BookProgressInfo.fromNotebook(Notebook book) {
+    final int total = book.pages.length;
+    final int currentIdx =
+        total <= 0 ? 0 : book.lastPageIndex.clamp(0, total - 1).toInt();
+    final int currentNum = total == 0 ? 0 : currentIdx + 1;
+    final double prog = total <= 1
+        ? (total == 1 && book.lastOpenedAt != null ? 1.0 : 0.0)
+        : ((currentIdx + 1) / total).clamp(0.0, 1.0).toDouble();
+    final int pct = (prog * 100).round();
+    final bool finished = total > 0 &&
+        currentIdx >= total - 1 &&
+        (total > 1 || book.lastOpenedAt != null);
+    final bool reading =
+        total > 0 && !finished && (currentIdx > 0 || book.lastOpenedAt != null);
+    final int bookmarks = book.pages.where((p) => p.isBookmarked).length;
+    final int annotated = book.pages
+        .where(
+          (p) =>
+              p.strokes.isNotEmpty ||
+              p.textElements.isNotEmpty ||
+              p.stickyNotes.isNotEmpty,
+        )
+        .length;
+
+    return BookProgressInfo(
+      totalPages: total,
+      currentPageIndex: currentIdx,
+      currentPageNumber: currentNum,
+      progress: prog,
+      percent: pct,
+      isFinished: finished,
+      isReading: reading,
+      bookmarkCount: bookmarks,
+      annotatedPagesCount: annotated,
+    );
+  }
+}
+
+/// 4 chủ đề nền đọc sách chuyên biệt (Trắng, Kem, Xám eInk, Tối).
+enum BookReadingTheme {
+  white,
+  cream,
+  eInkGray,
+  dark,
+}
+
+extension BookReadingThemeX on BookReadingTheme {
+  String get labelVi {
+    switch (this) {
+      case BookReadingTheme.white:
+        return 'Trắng';
+      case BookReadingTheme.cream:
+        return 'Kem';
+      case BookReadingTheme.eInkGray:
+        return 'Xám eInk';
+      case BookReadingTheme.dark:
+        return 'Tối';
+    }
+  }
+
+  String get storageValue {
+    switch (this) {
+      case BookReadingTheme.white:
+        return 'white';
+      case BookReadingTheme.cream:
+        return 'cream';
+      case BookReadingTheme.eInkGray:
+        return 'eInkGray';
+      case BookReadingTheme.dark:
+        return 'dark';
+    }
+  }
+
+  static BookReadingTheme fromStorage(Object? raw) {
+    if (raw is BookReadingTheme) return raw;
+    if (raw is String) {
+      switch (raw.trim().toLowerCase()) {
+        case 'white':
+          return BookReadingTheme.white;
+        case 'cream':
+          return BookReadingTheme.cream;
+        case 'einkgray':
+        case 'eink_gray':
+        case 'eink':
+          return BookReadingTheme.eInkGray;
+        case 'dark':
+          return BookReadingTheme.dark;
+      }
+    }
+    return BookReadingTheme.cream;
+  }
+
+  Color get paperColor {
+    switch (this) {
+      case BookReadingTheme.white:
+        return const Color(0xFFFFFFFF);
+      case BookReadingTheme.cream:
+        return const Color(0xFFF8F1E1);
+      case BookReadingTheme.eInkGray:
+        return const Color(0xFFE7E8E4);
+      case BookReadingTheme.dark:
+        return const Color(0xFF1A1816);
+    }
+  }
+
+  Color get textColor {
+    switch (this) {
+      case BookReadingTheme.white:
+        return const Color(0xFF1E1E1E);
+      case BookReadingTheme.cream:
+        return const Color(0xFF2B2118);
+      case BookReadingTheme.eInkGray:
+        return const Color(0xFF222423);
+      case BookReadingTheme.dark:
+        return const Color(0xFFE8E0D4);
+    }
+  }
+
+  Color get backdropColor {
+    switch (this) {
+      case BookReadingTheme.white:
+        return const Color(0xFFE9E6DF);
+      case BookReadingTheme.cream:
+        return const Color(0xFFE5DAC6);
+      case BookReadingTheme.eInkGray:
+        return const Color(0xFFD5D7D2);
+      case BookReadingTheme.dark:
+        return const Color(0xFF12100E);
+    }
+  }
+
+  Color? get pdfTintColor {
+    switch (this) {
+      case BookReadingTheme.white:
+        return null;
+      case BookReadingTheme.cream:
+        return const Color(0x28E8C88A);
+      case BookReadingTheme.eInkGray:
+        return const Color(0x227D8480);
+      case BookReadingTheme.dark:
+        return const Color(0x36000000);
+    }
+  }
+
+  String get cssBackgroundHex {
+    switch (this) {
+      case BookReadingTheme.white:
+        return '#FFFFFF';
+      case BookReadingTheme.cream:
+        return '#F8F1E1';
+      case BookReadingTheme.eInkGray:
+        return '#E7E8E4';
+      case BookReadingTheme.dark:
+        return '#1A1816';
+    }
+  }
+
+  String get cssTextHex {
+    switch (this) {
+      case BookReadingTheme.white:
+        return '#1E1E1E';
+      case BookReadingTheme.cream:
+        return '#2B2118';
+      case BookReadingTheme.eInkGray:
+        return '#222423';
+      case BookReadingTheme.dark:
+        return '#E8E0D4';
+    }
+  }
+}
+
+/// Bộ font chữ cho sách điện tử reflowable (EPUB / TXT / Markdown).
+enum BookFontFamily {
+  serif,
+  literary,
+  sans,
+}
+
+extension BookFontFamilyX on BookFontFamily {
+  String get labelVi {
+    switch (this) {
+      case BookFontFamily.serif:
+        return 'Literata / Serif';
+      case BookFontFamily.literary:
+        return 'Cormorant';
+      case BookFontFamily.sans:
+        return 'Sans hiện đại';
+    }
+  }
+
+  String get storageValue {
+    switch (this) {
+      case BookFontFamily.serif:
+        return 'serif';
+      case BookFontFamily.literary:
+        return 'literary';
+      case BookFontFamily.sans:
+        return 'sans';
+    }
+  }
+
+  String get cssFontFamily {
+    switch (this) {
+      case BookFontFamily.serif:
+        return "Georgia, 'Times New Roman', serif";
+      case BookFontFamily.literary:
+        return "'Cormorant Garamond', Georgia, serif";
+      case BookFontFamily.sans:
+        return 'system-ui, -apple-system, Roboto, sans-serif';
+    }
+  }
+
+  static BookFontFamily fromStorage(Object? raw) {
+    if (raw is BookFontFamily) return raw;
+    if (raw is String) {
+      switch (raw.trim().toLowerCase()) {
+        case 'serif':
+          return BookFontFamily.serif;
+        case 'literary':
+          return BookFontFamily.literary;
+        case 'sans':
+          return BookFontFamily.sans;
+      }
+    }
+    return BookFontFamily.serif;
+  }
+}
+
+/// Một mục trong Mục lục (TOC) của sách.
+class BookTocEntry {
+  final String title;
+  final int pageIndex;
+  final int level;
+
+  const BookTocEntry({
+    required this.title,
+    required this.pageIndex,
+    this.level = 0,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'title': title,
+      'pageIndex': pageIndex,
+      'level': level,
+    };
+  }
+
+  factory BookTocEntry.fromJson(Map<String, dynamic> json) {
+    return BookTocEntry(
+      title: json['title'] as String? ?? '',
+      pageIndex: (json['pageIndex'] as num?)?.toInt() ?? 0,
+      level: (json['level'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Nội dung một chương sách đã tách sạch CSS để có thể dàn trang lại theo 4 nền đọc & typography.
+class BookChapterData {
+  final String title;
+  final String htmlBody;
+  final String plainText;
+  final int level;
+
+  const BookChapterData({
+    required this.title,
+    required this.htmlBody,
+    required this.plainText,
+    this.level = 0,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'title': title,
+      'htmlBody': htmlBody,
+      'plainText': plainText,
+      'level': level,
+    };
+  }
+
+  factory BookChapterData.fromJson(Map<String, dynamic> json) {
+    return BookChapterData(
+      title: json['title'] as String? ?? '',
+      htmlBody: json['htmlBody'] as String? ?? '',
+      plainText: json['plainText'] as String? ?? '',
+      level: (json['level'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+/// Nội dung văn bản, mục lục (TOC) và các chương nguồn của sách,
+/// được lưu trong tệp sidecar riêng (`books_content/<bookId>.json`), KHÔNG nhúng vào Notebook JSON.
+class BookTextContent {
+  final String bookId;
+  final String sourceFormat;
+  final List<BookTocEntry> toc;
+  final List<String> pageTexts;
+  final List<BookChapterData> chapters;
+
+  const BookTextContent({
+    required this.bookId,
+    required this.sourceFormat,
+    this.toc = const [],
+    this.pageTexts = const [],
+    this.chapters = const [],
+  });
+
+  BookTextContent copyWith({
+    String? bookId,
+    String? sourceFormat,
+    List<BookTocEntry>? toc,
+    List<String>? pageTexts,
+    List<BookChapterData>? chapters,
+  }) {
+    return BookTextContent(
+      bookId: bookId ?? this.bookId,
+      sourceFormat: sourceFormat ?? this.sourceFormat,
+      toc: toc ?? this.toc,
+      pageTexts: pageTexts ?? this.pageTexts,
+      chapters: chapters ?? this.chapters,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'bookId': bookId,
+      'sourceFormat': sourceFormat,
+      'toc': toc.map((e) => e.toJson()).toList(),
+      'pageTexts': pageTexts,
+      'chapters': chapters.map((c) => c.toJson()).toList(),
+    };
+  }
+
+  factory BookTextContent.fromJson(Map<String, dynamic> json) {
+    final rawToc = json['toc'] as List<dynamic>? ?? const [];
+    final rawPageTexts = json['pageTexts'] as List<dynamic>? ?? const [];
+    final rawChapters = json['chapters'] as List<dynamic>? ?? const [];
+    return BookTextContent(
+      bookId: json['bookId'] as String? ?? '',
+      sourceFormat: json['sourceFormat'] as String? ?? 'txt',
+      toc: rawToc
+          .whereType<Map<String, dynamic>>()
+          .map(BookTocEntry.fromJson)
+          .toList(),
+      pageTexts: rawPageTexts.map((e) => e.toString()).toList(),
+      chapters: rawChapters
+          .whereType<Map<String, dynamic>>()
+          .map(BookChapterData.fromJson)
+          .toList(),
+    );
+  }
+}

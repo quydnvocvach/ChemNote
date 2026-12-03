@@ -10,10 +10,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.media.MediaScannerConnection
 import android.media.PlaybackParams
+import android.media.SoundPool
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +24,7 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -38,6 +41,16 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Collections
+import java.util.Locale
+import java.util.Random
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.tan
+import kotlin.math.tanh
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -86,6 +99,25 @@ class MainActivity : FlutterActivity() {
 
     private var mediaPlayer: MediaPlayer? = null
     private var currentPlaybackSpeed: Float = 1.0f
+
+    private var pageFlipSoundPool: SoundPool? = null
+    private val forwardFlipSoundIds = IntArray(3) { 0 }
+    private var backwardFlipSoundId: Int = 0
+    private val loadedFlipSoundIds = Collections.synchronizedSet(HashSet<Int>())
+    private var pageFlipPreloadStarted: Boolean = false
+    private var pageFlipVariantCursor: Int = 0
+    private val pageFlipRandom = Random()
+    private val pageFlipLock = Any()
+    @Volatile
+    private var isActivityDestroyed: Boolean = false
+
+    private var textToSpeech: TextToSpeech? = null
+    private var ttsReady: Boolean = false
+    private var ttsInitializing: Boolean = false
+    private var pendingTtsText: String? = null
+    private var pendingTtsLanguage: String = "en-US"
+    private var pendingTtsRate: Float = 1.0f
+    private val ttsLock = Any()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -154,6 +186,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        isActivityDestroyed = true
         pendingRecordResult = null
         pendingImagesResult = null
         pendingGalleryResult = null
@@ -163,6 +196,8 @@ class MainActivity : FlutterActivity() {
         cachedFlutterView = null
         releaseRecorder()
         releasePlayer()
+        releasePageFlipSoundPool()
+        releaseTextToSpeech()
         super.onDestroy()
     }
 
@@ -301,6 +336,35 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "preloadPageFlipSounds" -> {
+                        ensurePageFlipSoundsPreloaded()
+                        result.success(true)
+                    }
+                    "playPageFlipSound" -> {
+                        val forward = call.argument<Boolean>("forward") ?: true
+                        val volume = (call.argument<Double>("volume") ?: 0.85)
+                            .toFloat()
+                            .coerceIn(0f, 1f)
+                        val intensity = (call.argument<Double>("intensity") ?: 1.0)
+                            .toFloat()
+                            .coerceIn(0.35f, 1.5f)
+                        result.success(handlePlayPageFlipSound(forward, volume, intensity))
+                    }
+                    "ttsSpeak" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val languageCode = call.argument<String>("languageCode") ?: "en-US"
+                        val rate = (call.argument<Double>("rate") ?: 1.0)
+                            .toFloat()
+                            .coerceIn(0.5f, 2.0f)
+                        result.success(handleTtsSpeak(text, languageCode, rate))
+                    }
+                    "ttsStop" -> {
+                        handleTtsStop()
+                        result.success(null)
+                    }
+                    "ttsIsSpeaking" -> {
+                        result.success(handleTtsIsSpeaking())
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -328,6 +392,9 @@ class MainActivity : FlutterActivity() {
     private fun mimeTypeForExtension(ext: String): String {
         return when (ext.lowercase().trimStart('.')) {
             "pdf" -> "application/pdf"
+            "epub" -> "application/epub+zip"
+            "txt" -> "text/plain"
+            "md" -> "text/markdown"
             "doc" -> "application/msword"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "ppt" -> "application/vnd.ms-powerpoint"
@@ -1486,5 +1553,658 @@ class MainActivity : FlutterActivity() {
                 runCatching { pfd?.close() }
             }
         }.start()
+    }
+
+    private data class PaperFlipVariant(
+        val fileName: String,
+        val seed: Long,
+        val durationMs: Int,
+        val reverse: Boolean,
+        val fStart: Double,
+        val fMid: Double,
+        val fEnd: Double,
+        val qSweep: Double,
+        val flutterHz: Double,
+        val thumpHz: Double,
+    )
+
+    private fun ensurePageFlipSoundsPreloaded() {
+        val pool: SoundPool
+        synchronized(pageFlipLock) {
+            if (isActivityDestroyed) return
+            if (pageFlipPreloadStarted && pageFlipSoundPool != null) return
+            pageFlipPreloadStarted = true
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            pool = SoundPool.Builder()
+                .setMaxStreams(4)
+                .setAudioAttributes(audioAttrs)
+                .build()
+            pool.setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) {
+                    loadedFlipSoundIds.add(sampleId)
+                }
+            }
+            pageFlipSoundPool = pool
+        }
+
+        val variants = arrayOf(
+            PaperFlipVariant(
+                fileName = "page_flip_fwd_v1_0.wav",
+                seed = 104729L,
+                durationMs = 320,
+                reverse = false,
+                fStart = 1920.0,
+                fMid = 680.0,
+                fEnd = 1060.0,
+                qSweep = 1.85,
+                flutterHz = 29.0,
+                thumpHz = 245.0,
+            ),
+            PaperFlipVariant(
+                fileName = "page_flip_fwd_v1_1.wav",
+                seed = 224737L,
+                durationMs = 332,
+                reverse = false,
+                fStart = 1820.0,
+                fMid = 640.0,
+                fEnd = 990.0,
+                qSweep = 1.75,
+                flutterHz = 26.5,
+                thumpHz = 225.0,
+            ),
+            PaperFlipVariant(
+                fileName = "page_flip_fwd_v1_2.wav",
+                seed = 350377L,
+                durationMs = 308,
+                reverse = false,
+                fStart = 2040.0,
+                fMid = 730.0,
+                fEnd = 1140.0,
+                qSweep = 1.95,
+                flutterHz = 32.5,
+                thumpHz = 265.0,
+            ),
+            PaperFlipVariant(
+                fileName = "page_flip_back_v1.wav",
+                seed = 499796L,
+                durationMs = 286,
+                reverse = true,
+                fStart = 1680.0,
+                fMid = 820.0,
+                fEnd = 1340.0,
+                qSweep = 1.80,
+                flutterHz = 34.0,
+                thumpHz = 275.0,
+            ),
+        )
+
+        Thread {
+            try {
+                val sfxDir = File(cacheDir, "chemnote_sfx")
+                if (!sfxDir.exists()) {
+                    sfxDir.mkdirs()
+                }
+                for (i in variants.indices) {
+                    if (isActivityDestroyed) break
+                    val variant = variants[i]
+                    val wavFile = File(sfxDir, variant.fileName)
+                    if (!wavFile.exists() || wavFile.length() <= 44L) {
+                        synthesizePaperFlipWav(wavFile, variant)
+                    }
+                    if (!wavFile.exists() || wavFile.length() <= 44L) continue
+                    var aborted = false
+                    synchronized(pageFlipLock) {
+                        if (isActivityDestroyed || pageFlipSoundPool !== pool) {
+                            aborted = true
+                        } else {
+                            val soundId = runCatching {
+                                pool.load(wavFile.absolutePath, 1)
+                            }.getOrDefault(0)
+                            if (soundId > 0) {
+                                if (variant.reverse) {
+                                    backwardFlipSoundId = soundId
+                                } else if (i < forwardFlipSoundIds.size) {
+                                    forwardFlipSoundIds[i] = soundId
+                                }
+                            }
+                        }
+                    }
+                    if (aborted) break
+                }
+            } catch (_: Exception) {
+                // Bỏ qua an toàn nếu thiết bị hạn chế bộ nhớ đệm âm thanh.
+            }
+        }.start()
+    }
+
+    private fun handlePlayPageFlipSound(
+        forward: Boolean,
+        volume: Float,
+        intensity: Float,
+    ): Boolean {
+        if (volume <= 0.001f || isActivityDestroyed) return false
+        ensurePageFlipSoundsPreloaded()
+
+        val pool: SoundPool
+        val soundId: Int
+        synchronized(pageFlipLock) {
+            pool = pageFlipSoundPool ?: return false
+            soundId = pickLoadedFlipSoundId(forward)
+        }
+        if (soundId <= 0) return false
+
+        val effectiveVol = (volume * (0.78f + 0.22f * intensity)).coerceIn(0.05f, 1.0f)
+        val jitter = 0.96f + pageFlipRandom.nextFloat() * 0.09f
+        val directionOffset = if (forward) 0f else 0.03f
+        val intensityOffset = (intensity - 1.0f) * 0.06f
+        val rate = (jitter + directionOffset + intensityOffset).coerceIn(0.92f, 1.14f)
+
+        return try {
+            val streamId = pool.play(soundId, effectiveVol, effectiveVol, 1, 0, rate)
+            streamId != 0
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun pickLoadedFlipSoundId(forward: Boolean): Int {
+        if (!forward) {
+            if (backwardFlipSoundId > 0 && loadedFlipSoundIds.contains(backwardFlipSoundId)) {
+                return backwardFlipSoundId
+            }
+        }
+        val count = forwardFlipSoundIds.size
+        for (attempt in 0 until count) {
+            val idx = (pageFlipVariantCursor + attempt) % count
+            val candidate = forwardFlipSoundIds[idx]
+            if (candidate > 0 && loadedFlipSoundIds.contains(candidate)) {
+                pageFlipVariantCursor = (idx + 1) % count
+                return candidate
+            }
+        }
+        if (backwardFlipSoundId > 0 && loadedFlipSoundIds.contains(backwardFlipSoundId)) {
+            return backwardFlipSoundId
+        }
+        return 0
+    }
+
+    private fun releasePageFlipSoundPool() {
+        synchronized(pageFlipLock) {
+            runCatching { pageFlipSoundPool?.release() }
+            pageFlipSoundPool = null
+            for (i in forwardFlipSoundIds.indices) {
+                forwardFlipSoundIds[i] = 0
+            }
+            backwardFlipSoundId = 0
+            loadedFlipSoundIds.clear()
+            pageFlipPreloadStarted = false
+        }
+    }
+
+    /**
+     * Tổng hợp tệp WAV 16-bit mono 44.1kHz mô phỏng âm thanh lật trang giấy 3 giai đoạn:
+     * 1) Nhấc nhẹ mép giấy & ma sát đầu ngón tay (2.2–5.0kHz)
+     * 2) Luồng không khí & độ uốn cong tờ giấy quét tần số cộng hưởng (~1900Hz -> 680Hz -> 1050Hz)
+     * 3) Nhịp chạm giấy ấm dịu xuống khối sách (200–360Hz) kèm âm sột soạt tàn dư (~1.6kHz)
+     */
+    private fun synthesizePaperFlipWav(targetFile: File, variant: PaperFlipVariant) {
+        val sampleRate = 44100
+        val sr = sampleRate.toDouble()
+        val totalSamples = ((sampleRate.toLong() * variant.durationMs.toLong()) / 1000L)
+            .toInt()
+            .coerceAtLeast(1024)
+        val raw = DoubleArray(totalSamples)
+        val rng = Random(variant.seed)
+
+        // Trạng thái bộ tạo nhiễu hồng (Paul Kellet) tạo độ nhám sợi giấy tự nhiên
+        var b0 = 0.0
+        var b1 = 0.0
+        var b2 = 0.0
+        var slowNoise = 0.0
+
+        // Bộ lọc ZDF State-Variable Filter (ổn định tuyệt đối khi quét tần số theo từng mẫu)
+        var s1BpIc1 = 0.0
+        var s1BpIc2 = 0.0
+        var s1HpIc1 = 0.0
+        var s1HpIc2 = 0.0
+        var s2SwIc1 = 0.0
+        var s2SwIc2 = 0.0
+        var s2BodyIc1 = 0.0
+        var s2BodyIc2 = 0.0
+        var s2CrkIc1 = 0.0
+        var s2CrkIc2 = 0.0
+        var s3ThumpIc1 = 0.0
+        var s3ThumpIc2 = 0.0
+        var s3RustleIc1 = 0.0
+        var s3RustleIc2 = 0.0
+
+        val s1EndMs = if (variant.reverse) 46.0 else 55.0
+        val s2StartMs = if (variant.reverse) 36.0 else 45.0
+        val s2EndMs = if (variant.reverse) 196.0 else 225.0
+        val s2SpanMs = s2EndMs - s2StartMs
+        val s3StartMs = if (variant.reverse) 182.0 else 210.0
+
+        val crinkle1Ms = s2StartMs + s2SpanMs * (0.24 + rng.nextDouble() * 0.06)
+        val crinkle2Ms = s2StartMs + s2SpanMs * (0.54 + rng.nextDouble() * 0.08)
+        val crinkle3Ms = s2StartMs + s2SpanMs * (0.79 + rng.nextDouble() * 0.06)
+
+        var thumpPhase = 0.0
+
+        for (i in 0 until totalSamples) {
+            val tSec = i.toDouble() / sr
+            val tMs = tSec * 1000.0
+
+            val white = rng.nextDouble() * 2.0 - 1.0
+            b0 = 0.99765 * b0 + white * 0.0990460
+            b1 = 0.96300 * b1 + white * 0.2965164
+            b2 = 0.57000 * b2 + white * 1.0526913
+            val pink = (b0 + b1 + b2 + white * 0.1848) * 0.18
+            val paperNoise = 0.72 * pink + 0.28 * white
+            slowNoise = slowNoise * 0.996 + white * 0.004
+
+            var sample = 0.0
+
+            // Giai đoạn 1 (0..55ms): Nhấc nhẹ mép giấy & ma sát sợi giấy vùng cao 2.2–5.0kHz
+            if (tMs <= s1EndMs) {
+                val attackMs = if (variant.reverse) 12.0 else 16.0
+                val env1 = if (tMs < attackMs) {
+                    0.5 * (1.0 - cos(PI * tMs / attackMs))
+                } else {
+                    val decayU = ((tMs - attackMs) / (s1EndMs - attackMs)).coerceIn(0.0, 1.0)
+                    (0.5 * (1.0 + cos(PI * decayU))).coerceAtLeast(0.0).pow(1.15)
+                }
+                val u1 = (tMs / s1EndMs).coerceIn(0.0, 1.0)
+                val fc1 = (3850.0 - 1250.0 * u1).coerceIn(2200.0, 5000.0)
+                val g1 = tan(PI * fc1 / sr)
+                val k1 = 1.0 / 1.1
+                val a11 = 1.0 / (1.0 + g1 * (g1 + k1))
+                val a21 = g1 * a11
+                val a31 = g1 * a21
+                val v31 = paperNoise - s1BpIc2
+                val v11 = a11 * s1BpIc1 + a21 * v31
+                val v21 = s1BpIc2 + a21 * s1BpIc1 + a31 * v31
+                s1BpIc1 = 2.0 * v11 - s1BpIc1
+                s1BpIc2 = 2.0 * v21 - s1BpIc2
+                val bp1 = v11 * k1
+
+                val gHp = tan(PI * 2450.0 / sr)
+                val kHp = 1.0 / 0.85
+                val a1Hp = 1.0 / (1.0 + gHp * (gHp + kHp))
+                val a2Hp = gHp * a1Hp
+                val a3Hp = gHp * a2Hp
+                val v3Hp = white - s1HpIc2
+                val v1Hp = a1Hp * s1HpIc1 + a2Hp * v3Hp
+                val v2Hp = s1HpIc2 + a2Hp * s1HpIc1 + a3Hp * v3Hp
+                s1HpIc1 = 2.0 * v1Hp - s1HpIc1
+                s1HpIc2 = 2.0 * v2Hp - s1HpIc2
+                val hp1 = white - kHp * v1Hp - v2Hp
+
+                val frictionMod = 0.84 + 0.16 * sin(2.0 * PI * 56.0 * tSec)
+                sample += (0.72 * bp1 + 0.28 * hp1) * env1 * frictionMod * 0.42
+            }
+
+            // Giai đoạn 2 (45..225ms): Luồng không khí & độ uốn tờ giấy quét 2 cực cộng hưởng
+            if (tMs >= s2StartMs && tMs <= s2EndMs) {
+                val u2 = ((tMs - s2StartMs) / s2SpanMs).coerceIn(0.0, 1.0)
+                val rawSweep = if (u2 < 0.58) {
+                    val p = 0.5 * (1.0 - cos(PI * (u2 / 0.58)))
+                    variant.fStart + (variant.fMid - variant.fStart) * p
+                } else {
+                    val p = 0.5 * (1.0 - cos(PI * ((u2 - 0.58) / 0.42)))
+                    variant.fMid + (variant.fEnd - variant.fMid) * p
+                }
+                val fcSweep = rawSweep.coerceIn(220.0, 4800.0)
+
+                val g2 = tan(PI * fcSweep / sr)
+                val k2 = 1.0 / variant.qSweep
+                val a12 = 1.0 / (1.0 + g2 * (g2 + k2))
+                val a22 = g2 * a12
+                val a32 = g2 * a22
+                val v32 = paperNoise - s2SwIc2
+                val v12 = a12 * s2SwIc1 + a22 * v32
+                val v22 = s2SwIc2 + a22 * s2SwIc1 + a32 * v32
+                s2SwIc1 = 2.0 * v12 - s2SwIc1
+                s2SwIc2 = 2.0 * v22 - s2SwIc2
+                val bpSweep = v12 * k2
+
+                // Lớp khí trầm ấm phụ trợ tạo chiều sâu không gian tờ giấy
+                val fcBody = (480.0 - 110.0 * sin(PI * u2)).coerceIn(240.0, 720.0)
+                val gB = tan(PI * fcBody / sr)
+                val kB = 1.0 / 1.15
+                val a1B = 1.0 / (1.0 + gB * (gB + kB))
+                val a2B = gB * a1B
+                val a3B = gB * a2B
+                val v3B = pink - s2BodyIc2
+                val v1B = a1B * s2BodyIc1 + a2B * v3B
+                val v2B = s2BodyIc2 + a2B * s2BodyIc1 + a3B * v3B
+                s2BodyIc1 = 2.0 * v1B - s2BodyIc1
+                s2BodyIc2 = 2.0 * v2B - s2BodyIc2
+                val bpBody = v1B * kB
+
+                // Nếp gấp nhẹ tự nhiên của sợi giấy dọc theo cung lật
+                val gC = tan(PI * 3150.0 / sr)
+                val kC = 1.0 / 1.45
+                val a1C = 1.0 / (1.0 + gC * (gC + kC))
+                val a2C = gC * a1C
+                val a3C = gC * a2C
+                val v3C = paperNoise - s2CrkIc2
+                val v1C = a1C * s2CrkIc1 + a2C * v3C
+                val v2C = s2CrkIc2 + a2C * s2CrkIc1 + a3C * v3C
+                s2CrkIc1 = 2.0 * v1C - s2CrkIc1
+                s2CrkIc2 = 2.0 * v2C - s2CrkIc2
+                val bpCrinkle = v1C * kC
+
+                val c1 = exp(-((tMs - crinkle1Ms) / 5.2).pow(2.0))
+                val c2 = exp(-((tMs - crinkle2Ms) / 4.6).pow(2.0))
+                val c3 = exp(-((tMs - crinkle3Ms) / 5.8).pow(2.0))
+                val crinkleEnv = 0.16 * (c1 + 0.85 * c2 + 0.72 * c3)
+
+                val whooshEnv = sin(PI * u2).coerceAtLeast(0.0).pow(1.22) * (0.80 + 0.20 * u2)
+                val flutter = 1.0 +
+                    0.13 * sin(2.0 * PI * variant.flutterHz * tSec + 0.65) +
+                    0.10 * slowNoise
+                sample += (bpSweep * 0.84 + bpBody * 0.26) * whooshEnv * flutter +
+                    bpCrinkle * crinkleEnv * whooshEnv
+            }
+
+            // Giai đoạn 3 (210..320ms): Nhịp đáp dịu xuống khối sách (200–360Hz) + tàn dư 1.6kHz
+            if (tMs >= s3StartMs) {
+                val s3Ms = tMs - s3StartMs
+                val thumpEnv = if (s3Ms < 9.0) {
+                    sin(0.5 * PI * s3Ms / 9.0)
+                } else {
+                    exp(-(s3Ms - 9.0) / 23.0)
+                }
+                val fcThump = (variant.thumpHz * (1.0 - 0.22 * (s3Ms / 90.0).coerceIn(0.0, 1.0)))
+                    .coerceIn(170.0, 360.0)
+                val gT = tan(PI * fcThump / sr)
+                val kT = 1.0 / 1.55
+                val a1T = 1.0 / (1.0 + gT * (gT + kT))
+                val a2T = gT * a1T
+                val a3T = gT * a2T
+                val v3T = pink - s3ThumpIc2
+                val v1T = a1T * s3ThumpIc1 + a2T * v3T
+                val v2T = s3ThumpIc2 + a2T * s3ThumpIc1 + a3T * v3T
+                s3ThumpIc1 = 2.0 * v1T - s3ThumpIc1
+                s3ThumpIc2 = 2.0 * v2T - s3ThumpIc2
+                val bpThump = v1T * kT
+
+                thumpPhase += 2.0 * PI * fcThump / sr
+                val bodyTap = sin(thumpPhase) * exp(-s3Ms / 17.0) * 0.11
+
+                val rustleEnv = if (s3Ms < 11.0) {
+                    sin(0.5 * PI * s3Ms / 11.0)
+                } else {
+                    exp(-(s3Ms - 11.0) / 36.0)
+                }
+                val gR = tan(PI * 1620.0 / sr)
+                val kR = 1.0 / 1.2
+                val a1R = 1.0 / (1.0 + gR * (gR + kR))
+                val a2R = gR * a1R
+                val a3R = gR * a2R
+                val v3R = paperNoise - s3RustleIc2
+                val v1R = a1R * s3RustleIc1 + a2R * v3R
+                val v2R = s3RustleIc2 + a2R * s3RustleIc1 + a3R * v3R
+                s3RustleIc1 = 2.0 * v1R - s3RustleIc1
+                s3RustleIc2 = 2.0 * v2R - s3RustleIc2
+                val bpRustle = v1R * kR
+
+                sample += (bpThump * 0.52 + bodyTap) * thumpEnv + bpRustle * rustleEnv * 0.28
+            }
+
+            raw[i] = sample
+        }
+
+        // Khử DC, bo mượt 5ms đầu & 8ms cuối, làm ấm mềm và chuẩn hóa đỉnh về ~0.82
+        val fadeInSamples = ((sampleRate * 5) / 1000).coerceAtLeast(1)
+        val fadeOutSamples = ((sampleRate * 8) / 1000).coerceAtLeast(1)
+        var prevX = 0.0
+        var prevY = 0.0
+        var peak = 1e-6
+
+        for (i in 0 until totalSamples) {
+            val x = raw[i]
+            val dcFree = x - prevX + 0.995 * prevY
+            prevX = x
+            prevY = dcFree
+
+            var win = 1.0
+            if (i < fadeInSamples) {
+                win *= 0.5 * (1.0 - cos(PI * i.toDouble() / fadeInSamples.toDouble()))
+            }
+            val distFromEnd = totalSamples - 1 - i
+            if (distFromEnd < fadeOutSamples) {
+                win *= 0.5 * (1.0 - cos(PI * distFromEnd.toDouble() / fadeOutSamples.toDouble()))
+            }
+
+            val shaped = tanh(dcFree * win * 1.15)
+            raw[i] = shaped
+            val mag = kotlin.math.abs(shaped)
+            if (mag > peak) peak = mag
+        }
+
+        val normGain = 0.82 / peak
+        val dataSize = totalSamples * 2
+        val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
+        BufferedOutputStream(FileOutputStream(tmpFile), 32768).use { bos ->
+            bos.write("RIFF".toByteArray(Charsets.US_ASCII))
+            writeIntLE(bos, 36 + dataSize)
+            bos.write("WAVE".toByteArray(Charsets.US_ASCII))
+            bos.write("fmt ".toByteArray(Charsets.US_ASCII))
+            writeIntLE(bos, 16)
+            writeShortLE(bos, 1)
+            writeShortLE(bos, 1)
+            writeIntLE(bos, sampleRate)
+            writeIntLE(bos, sampleRate * 2)
+            writeShortLE(bos, 2)
+            writeShortLE(bos, 16)
+            bos.write("data".toByteArray(Charsets.US_ASCII))
+            writeIntLE(bos, dataSize)
+            for (i in 0 until totalSamples) {
+                val pcm = (raw[i] * normGain * 32767.0).toInt().coerceIn(-32767, 32767)
+                writeShortLE(bos, pcm)
+            }
+            bos.flush()
+        }
+        if (targetFile.exists()) {
+            targetFile.delete()
+        }
+        if (!tmpFile.renameTo(targetFile)) {
+            tmpFile.copyTo(targetFile, overwrite = true)
+            tmpFile.delete()
+        }
+    }
+
+    private fun writeIntLE(out: BufferedOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 24) and 0xFF)
+    }
+
+    private fun writeShortLE(out: BufferedOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+    }
+
+    private fun handleTtsSpeak(
+        rawText: String,
+        languageCode: String,
+        rate: Float,
+    ): Boolean {
+        val cleaned = rawText.trim()
+        if (cleaned.isEmpty() || isActivityDestroyed) return false
+
+        synchronized(ttsLock) {
+            val existing = textToSpeech
+            if (existing != null && ttsReady) {
+                return speakChunksInternal(existing, cleaned, languageCode, rate)
+            }
+            pendingTtsText = cleaned
+            pendingTtsLanguage = languageCode
+            pendingTtsRate = rate
+
+            if (ttsInitializing) {
+                return true
+            }
+            ttsInitializing = true
+            try {
+                textToSpeech = TextToSpeech(applicationContext) { status ->
+                    synchronized(ttsLock) {
+                        ttsInitializing = false
+                        if (isActivityDestroyed) {
+                            runCatching { textToSpeech?.shutdown() }
+                            textToSpeech = null
+                            ttsReady = false
+                            pendingTtsText = null
+                        } else if (status == TextToSpeech.SUCCESS) {
+                            ttsReady = true
+                            val pending = pendingTtsText
+                            val lang = pendingTtsLanguage
+                            val pendingRate = pendingTtsRate
+                            pendingTtsText = null
+                            val engine = textToSpeech
+                            if (engine != null && !pending.isNullOrBlank()) {
+                                speakChunksInternal(engine, pending, lang, pendingRate)
+                            }
+                        } else {
+                            ttsReady = false
+                            pendingTtsText = null
+                        }
+                    }
+                }
+                return true
+            } catch (_: Exception) {
+                ttsInitializing = false
+                ttsReady = false
+                pendingTtsText = null
+                return false
+            }
+        }
+    }
+
+    private fun speakChunksInternal(
+        tts: TextToSpeech,
+        text: String,
+        languageCode: String,
+        rate: Float,
+    ): Boolean {
+        return try {
+            val requestedLocale = Locale.forLanguageTag(languageCode.trim().replace('_', '-'))
+            var langResult = tts.setLanguage(requestedLocale)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                langResult == TextToSpeech.LANG_NOT_SUPPORTED
+            ) {
+                if (requestedLocale.language.isNotBlank()) {
+                    langResult = tts.setLanguage(Locale(requestedLocale.language))
+                }
+                if (langResult == TextToSpeech.LANG_MISSING_DATA ||
+                    langResult == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    tts.setLanguage(Locale.getDefault())
+                }
+            }
+            tts.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
+
+            val maxChunkLen = (TextToSpeech.getMaxSpeechInputLength() - 120).coerceIn(400, 3600)
+            val chunks = splitTtsChunks(text, maxChunkLen)
+            if (chunks.isEmpty()) return false
+
+            val batchStamp = System.nanoTime()
+            var anyQueued = false
+            for (idx in chunks.indices) {
+                val queueMode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val res = tts.speak(
+                    chunks[idx],
+                    queueMode,
+                    null,
+                    "chemnote_tts_${batchStamp}_$idx",
+                )
+                if (res == TextToSpeech.SUCCESS) {
+                    anyQueued = true
+                }
+            }
+            anyQueued
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun splitTtsChunks(text: String, maxLen: Int): List<String> {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return emptyList()
+        if (cleaned.length <= maxLen) return listOf(cleaned)
+
+        val chunks = ArrayList<String>()
+        var start = 0
+        val total = cleaned.length
+        while (start < total) {
+            var end = (start + maxLen).coerceAtMost(total)
+            if (end < total) {
+                var bestBreak = -1
+                val minSearch = (start + (maxLen / 2)).coerceAtMost(end)
+                for (i in end downTo minSearch) {
+                    val ch = cleaned[i - 1]
+                    if (ch == '\n' || ch == '.' || ch == '!' || ch == '?' || ch == '…' || ch == ';') {
+                        bestBreak = i
+                        break
+                    }
+                }
+                if (bestBreak < 0) {
+                    for (i in end downTo minSearch) {
+                        if (cleaned[i - 1].isWhitespace()) {
+                            bestBreak = i
+                            break
+                        }
+                    }
+                }
+                if (bestBreak > start) {
+                    end = bestBreak
+                }
+            }
+            val piece = cleaned.substring(start, end).trim()
+            if (piece.isNotEmpty()) {
+                chunks.add(piece)
+            }
+            start = end
+            while (start < total && cleaned[start].isWhitespace()) {
+                start++
+            }
+        }
+        return chunks
+    }
+
+    private fun handleTtsStop() {
+        synchronized(ttsLock) {
+            pendingTtsText = null
+            runCatching { textToSpeech?.stop() }
+        }
+    }
+
+    private fun handleTtsIsSpeaking(): Boolean {
+        synchronized(ttsLock) {
+            if (ttsInitializing && !pendingTtsText.isNullOrBlank()) {
+                return true
+            }
+            return try {
+                textToSpeech?.isSpeaking == true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun releaseTextToSpeech() {
+        synchronized(ttsLock) {
+            pendingTtsText = null
+            ttsInitializing = false
+            ttsReady = false
+            runCatching { textToSpeech?.stop() }
+            runCatching { textToSpeech?.shutdown() }
+            textToSpeech = null
+        }
     }
 }

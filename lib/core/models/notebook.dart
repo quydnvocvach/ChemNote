@@ -48,6 +48,8 @@ class Notebook {
   final double? lastScrollOffsetX;
   final double? lastScrollOffsetY;
   final double? lastZoomScale;
+  final bool isBook;
+  final String? bookAuthor;
 
   const Notebook({
     required this.id,
@@ -77,6 +79,8 @@ class Notebook {
     this.lastScrollOffsetX,
     this.lastScrollOffsetY,
     this.lastZoomScale,
+    this.isBook = false,
+    this.bookAuthor,
   });
 
   DateTime get effectiveOpenedAt => lastOpenedAt ?? updatedAt;
@@ -117,6 +121,9 @@ class Notebook {
     double? lastScrollOffsetY,
     double? lastZoomScale,
     bool clearViewportState = false,
+    bool? isBook,
+    String? bookAuthor,
+    bool clearBookAuthor = false,
   }) {
     return Notebook(
       id: id ?? this.id,
@@ -158,6 +165,8 @@ class Notebook {
           : (lastScrollOffsetY ?? this.lastScrollOffsetY),
       lastZoomScale:
           clearViewportState ? null : (lastZoomScale ?? this.lastZoomScale),
+      isBook: isBook ?? this.isBook,
+      bookAuthor: clearBookAuthor ? null : (bookAuthor ?? this.bookAuthor),
     );
   }
 
@@ -190,6 +199,8 @@ class Notebook {
       'lastScrollOffsetX': lastScrollOffsetX,
       'lastScrollOffsetY': lastScrollOffsetY,
       'lastZoomScale': lastZoomScale,
+      'isBook': isBook,
+      'bookAuthor': bookAuthor,
     };
   }
 
@@ -235,6 +246,8 @@ class Notebook {
       lastScrollOffsetX: (json['lastScrollOffsetX'] as num?)?.toDouble(),
       lastScrollOffsetY: (json['lastScrollOffsetY'] as num?)?.toDouble(),
       lastZoomScale: (json['lastZoomScale'] as num?)?.toDouble(),
+      isBook: json['isBook'] as bool? ?? false,
+      bookAuthor: json['bookAuthor'] as String?,
     );
   }
 }

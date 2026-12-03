@@ -1,0 +1,1243 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:chemnote/core/models/drawing_elements.dart';
+import 'package:chemnote/core/models/note_page.dart';
+import 'package:chemnote/core/models/notebook.dart';
+import 'package:chemnote/core/providers/app_state.dart';
+import 'package:chemnote/core/storage/local_storage_service.dart';
+import 'package:chemnote/features/books/book_cover_card.dart';
+import 'package:chemnote/features/books/book_models.dart';
+import 'package:chemnote/features/books/book_page_flip_view.dart';
+import 'package:chemnote/features/books/book_reader_sheets.dart';
+import 'package:chemnote/features/books/book_world_screen.dart';
+import 'package:chemnote/features/books/ebook_import_service.dart';
+import 'package:chemnote/features/canvas/editor_toolbar.dart';
+import 'package:chemnote/features/library/library_screen.dart';
+import 'package:chemnote/features/sync/sync_manager.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+
+NotePage _makePage(
+  String id,
+  int index,
+  DateTime updatedAt, {
+  bool isBookmarked = false,
+  List<Stroke> strokes = const [],
+  List<TextElement> textElements = const [],
+  List<StickyNoteElement> stickyNotes = const [],
+}) {
+  return NotePage(
+    id: id,
+    index: index,
+    templateType: PaperTemplateType.blank,
+    paperColor: PaperColorType.cream,
+    isBookmarked: isBookmarked,
+    strokes: strokes,
+    textElements: textElements,
+    stickyNotes: stickyNotes,
+    updatedAt: updatedAt,
+  );
+}
+
+void main() {
+  group('Book models & Notebook serialization', () {
+    test('Notebook.isBook and bookAuthor JSON round-trip & legacy fallback', () {
+      final now = DateTime.utc(2026, 9, 1, 10, 0);
+      final book = Notebook(
+        id: 'book-atkins-1',
+        title: 'Hóa Lý Cơ Bản',
+        coverStyle: 'classic',
+        coverColorValue: 0xFF6B3F27,
+        pages: [_makePage('bp-1', 0, now)],
+        createdAt: now,
+        updatedAt: now,
+        isBook: true,
+        bookAuthor: 'Peter Atkins',
+        useFirstPageAsCover: true,
+      );
+
+      final encoded = jsonEncode(book.toJson());
+      final decoded = Notebook.fromJson(
+        jsonDecode(encoded) as Map<String, dynamic>,
+      );
+
+      expect(decoded.isBook, isTrue);
+      expect(decoded.bookAuthor, 'Peter Atkins');
+      expect(decoded.useFirstPageAsCover, isTrue);
+
+      final clearedAuthor = decoded.copyWith(clearBookAuthor: true);
+      expect(clearedAuthor.isBook, isTrue);
+      expect(clearedAuthor.bookAuthor, isNull);
+
+      final legacy = Notebook.fromJson({
+        'id': 'legacy-nb',
+        'title': 'Sổ tay cũ',
+      });
+      expect(legacy.isBook, isFalse);
+      expect(legacy.bookAuthor, isNull);
+    });
+
+    test('BookViewModeX storage mapping and Vietnamese labels', () {
+      expect(BookViewMode.flip.labelVi, 'Lật trang');
+      expect(BookViewMode.scroll.labelVi, 'Lướt trang');
+      expect(BookViewMode.flip.storageValue, 'flip');
+      expect(BookViewMode.scroll.storageValue, 'scroll');
+
+      expect(BookViewModeX.fromStorage('scroll'), BookViewMode.scroll);
+      expect(BookViewModeX.fromStorage('SCROLL'), BookViewMode.scroll);
+      expect(BookViewModeX.fromStorage(BookViewMode.scroll), BookViewMode.scroll);
+      expect(BookViewModeX.fromStorage('flip'), BookViewMode.flip);
+      expect(BookViewModeX.fromStorage('invalid'), BookViewMode.flip);
+      expect(BookViewModeX.fromStorage(null), BookViewMode.flip);
+    });
+
+    test('BookProgressInfo computes progress, reading/finished states, bookmarks & annotations', () {
+      final now = DateTime.utc(2026, 9, 2, 8, 0);
+
+      // Empty book
+      final emptyBook = Notebook(
+        id: 'b-empty',
+        title: 'Trống',
+        pages: const [],
+        createdAt: now,
+        updatedAt: now,
+        isBook: true,
+      );
+      final emptyInfo = BookProgressInfo.fromNotebook(emptyBook);
+      expect(emptyInfo.totalPages, 0);
+      expect(emptyInfo.currentPageIndex, 0);
+      expect(emptyInfo.currentPageNumber, 0);
+      expect(emptyInfo.progress, 0.0);
+      expect(emptyInfo.percent, 0);
+      expect(emptyInfo.isReading, isFalse);
+      expect(emptyInfo.isFinished, isFalse);
+
+      // Single-page book unopened vs opened
+      final singleUnopened = Notebook(
+        id: 'b-single',
+        title: 'Đơn trang',
+        pages: [_makePage('sp-0', 0, now)],
+        createdAt: now,
+        updatedAt: now,
+        isBook: true,
+      );
+      final singleUnopenedInfo = BookProgressInfo.fromNotebook(singleUnopened);
+      expect(singleUnopenedInfo.progress, 0.0);
+      expect(singleUnopenedInfo.percent, 0);
+      expect(singleUnopenedInfo.isFinished, isFalse);
+      expect(singleUnopenedInfo.isReading, isFalse);
+
+      final singleOpenedInfo = BookProgressInfo.fromNotebook(
+        singleUnopened.copyWith(lastOpenedAt: now),
+      );
+      expect(singleOpenedInfo.progress, 1.0);
+      expect(singleOpenedInfo.percent, 100);
+      expect(singleOpenedInfo.isFinished, isTrue);
+      expect(singleOpenedInfo.isReading, isFalse);
+
+      // Multi-page reading book with bookmarks & 3 annotated pages
+      const sampleStroke = Stroke(
+        id: 's1',
+        toolType: ToolType.fountainPen,
+        colorValue: 0xFF1E293B,
+        width: 2.0,
+        points: [StrokePoint(x: 10, y: 10), StrokePoint(x: 40, y: 40)],
+      );
+      const sampleText = TextElement(
+        id: 't1',
+        x: 20,
+        y: 20,
+        text: 'Định luật Hess',
+      );
+      final sampleSticky = StickyNoteElement(
+        id: 'st1',
+        x: 30,
+        y: 30,
+        text: 'Ôn thi giữa kỳ',
+        updatedAt: now,
+      );
+
+      final readingBook = Notebook(
+        id: 'b-multi',
+        title: 'Hóa Hữu Cơ Tập 1',
+        pages: [
+          _makePage('mp-0', 0, now, isBookmarked: true, strokes: const [sampleStroke]),
+          _makePage('mp-1', 1, now, textElements: const [sampleText]),
+          _makePage('mp-2', 2, now, isBookmarked: true, stickyNotes: [sampleSticky]),
+          _makePage('mp-3', 3, now),
+        ],
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+        lastPageIndex: 1,
+        isBook: true,
+      );
+      final readingInfo = BookProgressInfo.fromNotebook(readingBook);
+      expect(readingInfo.totalPages, 4);
+      expect(readingInfo.currentPageIndex, 1);
+      expect(readingInfo.currentPageNumber, 2);
+      expect(readingInfo.progress, closeTo(0.5, 1e-6));
+      expect(readingInfo.percent, 50);
+      expect(readingInfo.isReading, isTrue);
+      expect(readingInfo.isFinished, isFalse);
+      expect(readingInfo.bookmarkCount, 2);
+      expect(readingInfo.annotatedPagesCount, 3);
+
+      // Finished multi-page book
+      final finishedInfo = BookProgressInfo.fromNotebook(
+        readingBook.copyWith(lastPageIndex: 3),
+      );
+      expect(finishedInfo.currentPageIndex, 3);
+      expect(finishedInfo.currentPageNumber, 4);
+      expect(finishedInfo.progress, 1.0);
+      expect(finishedInfo.percent, 100);
+      expect(finishedInfo.isFinished, isTrue);
+      expect(finishedInfo.isReading, isFalse);
+    });
+  });
+
+  group('AppState Book World isolation & persistence', () {
+    late Directory tempDir;
+    late AppState appState;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('chemnote_book_world_');
+      appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+    });
+
+    tearDown(() async {
+      await appState.flushPendingSaves();
+      await appState.storage.flushSidecarWrites();
+      appState.dispose();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    test('books are strictly isolated from Notes shelf and prefs persist in pen_prefs.json', () async {
+      final now = DateTime.utc(2026, 9, 3, 9, 0);
+      final note = await appState.createNotebook(title: 'Ghi chú Hóa Phân Tích');
+      await appState.toggleFavorite(note.id);
+
+      final book = await appState.createBook(
+        title: 'Nguyên Lý Hóa Học',
+        author: 'Zumdahl',
+        pages: [
+          _makePage('bk-p0', 0, now),
+          _makePage('bk-p1', 1, now),
+          _makePage('bk-p2', 2, now),
+        ],
+      );
+      await appState.toggleFavorite(book.id);
+
+      expect(appState.activeNotebooks.map((n) => n.id), [note.id]);
+      expect(appState.favoriteNotebooks.map((n) => n.id), [note.id]);
+      expect(appState.getNotebooksInFolder(null).map((n) => n.id), [note.id]);
+
+      expect(appState.activeBooks.map((b) => b.id), [book.id]);
+      expect(appState.favoriteBooks.map((b) => b.id), [book.id]);
+
+      // Metadata update
+      await appState.updateBookMeta(
+        book.id,
+        title: 'Nguyên Lý Hóa Học (Bản mới)',
+        author: 'Steven Zumdahl',
+        coverColorValue: 0xFF2D4A3E,
+        useFirstPageAsCover: false,
+      );
+      final updatedBook = appState.getNotebookById(book.id)!;
+      expect(updatedBook.title, 'Nguyên Lý Hóa Học (Bản mới)');
+      expect(updatedBook.bookAuthor, 'Steven Zumdahl');
+      expect(updatedBook.coverColorValue, 0xFF2D4A3E);
+      expect(updatedBook.useFirstPageAsCover, isFalse);
+
+      // Reading progress save & reset
+      await appState.markNotebookOpened(book.id);
+      await appState.saveNotebookViewportState(
+        book.id,
+        lastPageIndex: 2,
+        lastScrollOffsetY: 1200.0,
+        lastZoomScale: 1.25,
+        flushImmediately: true,
+      );
+      expect(appState.getNotebookById(book.id)!.lastPageIndex, 2);
+
+      await appState.resetBookProgress(book.id);
+      final resetBook = appState.getNotebookById(book.id)!;
+      expect(resetBook.lastPageIndex, 0);
+      expect(resetBook.lastOpenedAt, isNull);
+      expect(resetBook.lastScrollOffsetY, isNull);
+
+      // Persist book reader preferences in pen_prefs.json and reload cleanly
+      appState.setBookViewMode(BookViewMode.scroll);
+      appState.setBookFlipSoundEnabled(false);
+      appState.setBookFlipSoundVolume(0.42);
+      await appState.storage.flushSidecarWrites();
+
+      final reloaded = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      try {
+        await reloaded.loadAll();
+        expect(reloaded.bookViewMode, BookViewMode.scroll);
+        expect(reloaded.bookFlipSoundEnabled, isFalse);
+        expect(reloaded.bookFlipSoundVolume, closeTo(0.42, 1e-6));
+        expect(reloaded.activeBooks.map((b) => b.id), [book.id]);
+        expect(reloaded.activeNotebooks.map((n) => n.id), [note.id]);
+      } finally {
+        reloaded.dispose();
+      }
+    });
+  });
+
+  group('Book Reader Toolbar & Settings Drawer widgets', () {
+    testWidgets('EditorToolBar(bookMode: true) exposes ONLY requested book tools while bookMode: false retains all note tools', (tester) async {
+      tester.view.physicalSize = const Size(1400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      Widget buildToolbar({required bool bookMode}) {
+        return MaterialApp(
+          home: Scaffold(
+            body: EditorToolBar(
+              bookMode: bookMode,
+              activeTool: EditorTool.fountainPen,
+              lastPenTool: EditorTool.fountainPen,
+              activeColor: const Color(0xFF1E293B),
+              canUndo: true,
+              canRedo: false,
+              rulerVisible: false,
+              calculatorVisible: false,
+              palmRejectionEnabled: true,
+              stylusPanMode: false,
+              isRecordingAudio: false,
+              onUndo: () {},
+              onRedo: () {},
+              onSelectTool: (_) {},
+              onOpenPenPopover: () {},
+              onOpenEraserPopover: () {},
+              onInsertImage: () {},
+              onOpenStickerPicker: () {},
+              onAddStickyNote: () {},
+              onToggleRuler: () {},
+              onToggleCalculator: () {},
+              onTogglePalmRejection: () {},
+              onToggleStylusPan: () {},
+              onToggleAudioRecording: () {},
+              onSelectColor: (_) {},
+              onOpenColorPalette: () {},
+            ),
+          ),
+        );
+      }
+
+      // 1. Book mode toolbar: ONLY Undo/Redo, Pen, Highlighter, Lasso, Laser Pointer, 2 hand features, color palette
+      await tester.pumpWidget(buildToolbar(bookMode: true));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byIcon(Icons.undo_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.redo_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.border_color_outlined), findsOneWidget);
+      expect(find.byTooltip('Lasso chọn tự do'), findsOneWidget);
+      expect(find.byIcon(Icons.flare_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.do_not_touch_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.pan_tool_alt_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.palette_outlined), findsOneWidget);
+
+      // Excluded tools in book mode
+      expect(find.byIcon(Icons.auto_fix_normal_outlined), findsNothing);
+      expect(find.byIcon(Icons.hexagon_outlined), findsNothing);
+      expect(find.byIcon(Icons.add_photo_alternate_outlined), findsNothing);
+      expect(find.byIcon(Icons.biotech_outlined), findsNothing);
+      expect(find.byIcon(Icons.sticky_note_2_outlined), findsNothing);
+      expect(find.byIcon(Icons.visibility_off_outlined), findsNothing);
+      expect(find.byIcon(Icons.straighten_rounded), findsNothing);
+      expect(find.byIcon(Icons.calculate_outlined), findsNothing);
+      expect(find.byIcon(Icons.mic_none_rounded), findsNothing);
+
+      // 2. Normal Notes toolbar: all existing tools intact
+      await tester.pumpWidget(buildToolbar(bookMode: false));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      expect(find.byIcon(Icons.auto_fix_normal_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.hexagon_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.add_photo_alternate_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.biotech_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.sticky_note_2_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.visibility_off_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.straighten_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.calculate_outlined), findsOneWidget);
+      expect(find.byIcon(Icons.mic_none_rounded), findsOneWidget);
+    });
+
+    testWidgets('EditorSettingsDrawer(bookMode: true) retains existing settings and adds book reading controls', (tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_drawer_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      addTearDown(() async {
+        await appState.storage.flushSidecarWrites();
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final now = DateTime.now();
+      final book = Notebook(
+        id: 'drawer-book-1',
+        title: 'Sách Kiểm Thử',
+        pages: [_makePage('dp-0', 0, now)],
+        createdAt: now,
+        updatedAt: now,
+        isBook: true,
+      );
+
+      BookViewMode? changedMode;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EditorSettingsDrawer(
+              bookMode: true,
+              notebook: book,
+              activePageIndex: 0,
+              isCurrentPageBookmarked: false,
+              refreshRateHz: 144.0,
+              appState: appState,
+              onToggleBookmark: () {},
+              onOpenTemplateSwitcher: () {},
+              onToggleOrientation: () {},
+              onClearPage: () {},
+              onDeletePage: () {},
+              onImportPdf: () {},
+              onExportPdf: () {},
+              onPickPdfExportDir: () {},
+              onToggleLockNotebook: () {},
+              onCheckForUpdate: () {},
+              onChangeBookViewMode: (mode) => changedMode = mode,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      // New book reading controls
+      expect(find.text('Chế độ đọc sách'), findsOneWidget);
+      expect(find.text('Lật trang'), findsOneWidget);
+      expect(find.text('Lướt trang'), findsOneWidget);
+      expect(find.text('Âm thanh lật sách chân thật'), findsOneWidget);
+
+      // Existing settings preserved intact
+      expect(find.text('Thư mục xuất PDF mặc định'), findsOneWidget);
+      expect(find.text('Cài đặt nâng cao (MatePad & M-Pencil 3)'), findsOneWidget);
+      expect(find.text('Cuộn dọc liên tiếp'), findsOneWidget);
+      expect(find.text('Chuyển động giấy tự do'), findsOneWidget);
+
+      await tester.tap(find.text('Lướt trang'));
+      await tester.pump();
+      expect(changedMode, BookViewMode.scroll);
+    });
+  });
+
+  group('BookPageFlipView widget tests', () {
+    testWidgets('renders pages, triggers onPageChanged & onFlipSoundTrigger, and locks swipe when canSwipeFlip is false', (tester) async {
+      tester.view.physicalSize = const Size(640, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final controller = PageController(initialPage: 0);
+      addTearDown(controller.dispose);
+
+      final changedPages = <int>[];
+      final soundEvents = <({bool forward, double intensity})>[];
+      int currentIdx = 0;
+
+      Widget buildView({required bool canSwipeFlip}) {
+        return MaterialApp(
+          home: Scaffold(
+            body: BookPageFlipView(
+              pageController: controller,
+              pageCount: 3,
+              currentPageIndex: currentIdx,
+              canSwipeFlip: canSwipeFlip,
+              allowTapEdgeFlip: true,
+              isDarkBackdrop: false,
+              onPageChanged: (i) {
+                currentIdx = i;
+                changedPages.add(i);
+              },
+              onFlipSoundTrigger: (forward, intensity) {
+                soundEvents.add((forward: forward, intensity: intensity));
+              },
+              pageBuilder: (_, index) => ColoredBox(
+                color: Colors.white,
+                child: Center(child: Text('Book Page ${index + 1}')),
+              ),
+              pageSizeForIndex: (_) => const Size(595, 842),
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildView(canSwipeFlip: true));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Book Page 1'), findsOneWidget);
+      expect(find.text('Trang 1 / 3 · 33%'), findsOneWidget);
+
+      // Turn to page 2 via next chevron button
+      await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+      await tester.pumpAndSettle();
+
+      expect(changedPages, [1]);
+      expect(soundEvents.length, 1);
+      expect(soundEvents.first.forward, isTrue);
+      expect(find.text('Book Page 2'), findsOneWidget);
+      expect(find.text('Trang 2 / 3 · 67%'), findsOneWidget);
+
+      // Lock swipe flipping (simulating active stylus writing)
+      await tester.pumpWidget(buildView(canSwipeFlip: false));
+      await tester.pump();
+
+      await tester.drag(find.byType(PageView), const Offset(-320, 0));
+      await tester.pumpAndSettle();
+
+      // Page must stay on page 2 and no new flip event should fire
+      expect(changedPages, [1]);
+      expect(soundEvents.length, 1);
+      expect(find.text('Trang 2 / 3 · 67%'), findsOneWidget);
+    });
+  });
+
+  group('BookWorldScreen & LibraryScreen integration tests', () {
+    late Directory tempDir;
+    late AppState appState;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync('chemnote_book_ui_');
+      appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+    });
+
+    tearDown(() async {
+      await appState.flushPendingSaves();
+      await appState.storage.flushSidecarWrites();
+      appState.dispose();
+      if (await tempDir.exists()) {
+        await tempDir.delete(recursive: true);
+      }
+    });
+
+    testWidgets('BookWorldScreen renders empty sanctuary when no books exist', (tester) async {
+      tester.view.physicalSize = const Size(760, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: appState,
+          child: const MaterialApp(home: BookWorldScreen()),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Thế giới Sách'), findsOneWidget);
+      expect(find.text('Kệ sách đang chờ trang đầu tiên'), findsOneWidget);
+      expect(find.text('Nhập cuốn sách đầu tiên'), findsOneWidget);
+    });
+
+    testWidgets('BookWorldScreen renders populated shelf and switches filters cleanly', (tester) async {
+      tester.view.physicalSize = const Size(760, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final now = DateTime.utc(2026, 9, 4, 12, 0);
+      await tester.runAsync(() async {
+        final readingFav = await appState.createBook(
+          title: 'Hóa Học Lượng Tử',
+          author: 'Levine',
+          pages: [
+            _makePage('q0', 0, now),
+            _makePage('q1', 1, now),
+            _makePage('q2', 2, now),
+          ],
+        );
+        await appState.toggleFavorite(readingFav.id);
+        await appState.markNotebookOpened(readingFav.id);
+        await appState.saveNotebookViewportState(
+          readingFav.id,
+          lastPageIndex: 1,
+          flushImmediately: true,
+        );
+
+        final finishedBook = await appState.createBook(
+          title: 'Hóa Vô Cơ Thực Hành',
+          author: 'Miessler',
+          pages: [
+            _makePage('v0', 0, now),
+            _makePage('v1', 1, now),
+          ],
+        );
+        await appState.saveNotebookViewportState(
+          finishedBook.id,
+          lastPageIndex: 1,
+          flushImmediately: true,
+        );
+      });
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: appState,
+          child: const MaterialApp(home: BookWorldScreen()),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('TIẾP TỤC ĐỌC'), findsOneWidget);
+      expect(find.byType(BookShelfCard), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byType(BookShelfCard),
+          matching: find.text('Hóa Học Lượng Tử'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(BookShelfCard),
+          matching: find.text('Hóa Vô Cơ Thực Hành'),
+        ),
+        findsOneWidget,
+      );
+
+      // Filter: Yêu thích
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SingleChildScrollView),
+          matching: find.text('Yêu thích'),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(BookShelfCard), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BookShelfCard),
+          matching: find.text('Hóa Học Lượng Tử'),
+        ),
+        findsOneWidget,
+      );
+
+      // Filter: Hoàn thành
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SingleChildScrollView),
+          matching: find.text('Hoàn thành'),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(BookShelfCard), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BookShelfCard),
+          matching: find.text('Hóa Vô Cơ Thực Hành'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('LibraryScreen sidebar shows Thế giới Sách directly below Cài đặt & Cập nhật', (tester) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: appState,
+          child: const MaterialApp(home: LibraryScreen()),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      final settingsFinder = find.text('Cài đặt & Cập nhật');
+      final bookWorldFinder = find.text('Thế giới Sách');
+      expect(settingsFinder, findsOneWidget);
+      expect(bookWorldFinder, findsOneWidget);
+
+      final settingsPos = tester.getTopLeft(settingsFinder);
+      final bookWorldPos = tester.getTopLeft(bookWorldFinder);
+      expect(bookWorldPos.dy, greaterThan(settingsPos.dy));
+
+      // Tapping Thế giới Sách navigates into BookWorldScreen
+      await tester.tap(bookWorldFinder);
+      await tester.pumpAndSettle();
+      expect(find.byType(BookWorldScreen), findsOneWidget);
+    });
+  });
+
+  group('Phase 2: 4 Reading Themes, Fonts, EPUB/TXT/MD Parsers & Sidecar Isolation', () {
+    test('BookReadingTheme (4 themes) and BookFontFamily storage & visual mappings', () {
+      expect(BookReadingTheme.values.length, 4);
+      expect(BookReadingTheme.white.labelVi, 'Trắng');
+      expect(BookReadingTheme.cream.labelVi, 'Kem');
+      expect(BookReadingTheme.eInkGray.labelVi, 'Xám eInk');
+      expect(BookReadingTheme.dark.labelVi, 'Tối');
+
+      expect(BookReadingTheme.white.pdfTintColor, isNull);
+      expect(BookReadingTheme.cream.pdfTintColor, isNotNull);
+      expect(BookReadingTheme.eInkGray.pdfTintColor, isNotNull);
+      expect(BookReadingTheme.dark.pdfTintColor, isNotNull);
+
+      for (final theme in BookReadingTheme.values) {
+        expect(BookReadingThemeX.fromStorage(theme.storageValue), theme);
+        expect(theme.cssBackgroundHex, startsWith('#'));
+        expect(theme.cssTextHex, startsWith('#'));
+      }
+      expect(BookReadingThemeX.fromStorage('unknown'), BookReadingTheme.cream);
+      expect(BookReadingThemeX.fromStorage(null), BookReadingTheme.cream);
+
+      expect(BookFontFamily.values.length, 3);
+      expect(BookFontFamily.serif.labelVi, 'Literata / Serif');
+      expect(BookFontFamily.literary.labelVi, 'Cormorant');
+      expect(BookFontFamily.sans.labelVi, 'Sans hiện đại');
+      for (final family in BookFontFamily.values) {
+        expect(BookFontFamilyX.fromStorage(family.storageValue), family);
+        expect(family.cssFontFamily, isNotEmpty);
+      }
+      expect(BookFontFamilyX.fromStorage('unknown'), BookFontFamily.serif);
+    });
+
+    test('EbookImportService.parseEpubBytes extracts metadata/TOC and aggressively strips CSS & inline colors', () {
+      const containerXml = '''<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>''';
+
+      const opfXml = '''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Nhiệt Động Lực Học Hóa Học</dc:title>
+    <dc:creator>Peter Atkins</dc:creator>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+  </spine>
+</package>''';
+
+      const ncxXml = '''<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Chương 1: Nguyên lý thứ nhất</text></navLabel>
+      <content src="ch1.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>''';
+
+      const ch1Xhtml = '''<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <link rel="stylesheet" type="text/css" href="override.css"/>
+    <style>body { color: #ff0000; background: #000000; }</style>
+  </head>
+  <body bgcolor="#000000" style="background-color: yellow;">
+    <h1 style="color: red;">Chương 1</h1>
+    <p color="blue" style="color:#00ff00; font-size: 9px;">Biến thiên nội năng ΔU = q + w.</p>
+  </body>
+</html>''';
+
+      final archive = Archive()
+        ..addFile(
+          ArchiveFile(
+            'META-INF/container.xml',
+            utf8.encode(containerXml).length,
+            utf8.encode(containerXml),
+          ),
+        )
+        ..addFile(
+          ArchiveFile(
+            'OEBPS/content.opf',
+            utf8.encode(opfXml).length,
+            utf8.encode(opfXml),
+          ),
+        )
+        ..addFile(
+          ArchiveFile(
+            'OEBPS/toc.ncx',
+            utf8.encode(ncxXml).length,
+            utf8.encode(ncxXml),
+          ),
+        )
+        ..addFile(
+          ArchiveFile(
+            'OEBPS/ch1.xhtml',
+            utf8.encode(ch1Xhtml).length,
+            utf8.encode(ch1Xhtml),
+          ),
+        );
+      final epubBytes = Uint8List.fromList(ZipEncoder().encode(archive)!);
+
+      final parsed = EbookImportService.parseEpubBytes(epubBytes);
+      expect(parsed.title, 'Nhiệt Động Lực Học Hóa Học');
+      expect(parsed.author, 'Peter Atkins');
+      expect(parsed.chapters.length, 1);
+      expect(parsed.chapters.first.title, 'Chương 1: Nguyên lý thứ nhất');
+      expect(parsed.chapters.first.plainText, contains('Biến thiên nội năng ΔU = q + w.'));
+
+      final cleanedHtml = parsed.chapters.first.htmlBody.toLowerCase();
+      expect(cleanedHtml.contains('<style'), isFalse);
+      expect(cleanedHtml.contains('<link'), isFalse);
+      expect(cleanedHtml.contains('style='), isFalse);
+      expect(cleanedHtml.contains('bgcolor='), isFalse);
+      expect(cleanedHtml.contains('color='), isFalse);
+    });
+
+    test('EbookImportService.parseMarkdownText, parsePlainText, and buildStyledBookHtml', () {
+      const md = '''# Phần I: Cân bằng hóa học
+Hằng số cân bằng **K** phụ thuộc vào *nhiệt độ*.
+
+> Nguyên lý Le Chatelier giải thích chiều chuyển dịch cân bằng.
+
+## 1.1 Ảnh hưởng của áp suất
+- Tăng áp suất làm chuyển dịch về phía ít mol khí hơn.
+''';
+      final mdChapters = EbookImportService.parseMarkdownText(md, 'Fallback');
+      expect(mdChapters.length, 2);
+      expect(mdChapters[0].title, 'Phần I: Cân bằng hóa học');
+      expect(mdChapters[0].level, 0);
+      expect(mdChapters[0].htmlBody, contains('<strong>K</strong>'));
+      expect(mdChapters[0].htmlBody, contains('<blockquote>'));
+      expect(mdChapters[1].title, '1.1 Ảnh hưởng của áp suất');
+      expect(mdChapters[1].level, 1);
+
+      const txt = '''Chương 1: Cấu tạo nguyên tử
+Electron chuyển động trong các orbital lượng tử.
+
+Chương 2: Liên kết hóa học
+Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
+''';
+      final txtChapters = EbookImportService.parsePlainText(txt, 'Hóa Đại Cương');
+      expect(txtChapters.length, 2);
+      expect(txtChapters[0].title, 'Chương 1: Cấu tạo nguyên tử');
+      expect(txtChapters[1].title, 'Chương 2: Liên kết hóa học');
+
+      final styledHtml = EbookImportService.buildStyledBookHtml(
+        chapters: txtChapters,
+        theme: BookReadingTheme.eInkGray,
+        fontFamily: BookFontFamily.literary,
+        fontSize: 20.0,
+        lineHeight: 1.8,
+        horizontalMargin: 60.0,
+      );
+      expect(styledHtml, contains(BookReadingTheme.eInkGray.cssBackgroundHex));
+      expect(styledHtml, contains(BookReadingTheme.eInkGray.cssTextHex));
+      expect(styledHtml, contains(BookFontFamily.literary.cssFontFamily));
+      expect(styledHtml, contains('20.0pt'));
+      expect(styledHtml, contains('1.80'));
+      expect(styledHtml, contains('60px'));
+    });
+
+    test('BookTextContent sidecar isolation, typography prefs persistence, and createNoteFromBookExcerpt', () async {
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_phase2_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+
+      try {
+        final now = DateTime.utc(2026, 9, 5, 10, 0);
+        final book = await appState.createBook(
+          title: 'Hóa Hữu Cơ Nâng Cao',
+          author: 'Clayden',
+          pages: [_makePage('cl-0', 0, now), _makePage('cl-1', 1, now)],
+        );
+
+        final sidecar = BookTextContent(
+          bookId: book.id,
+          sourceFormat: 'epub',
+          toc: const [
+            BookTocEntry(title: 'Chương 1: Cơ chế SN1/SN2', pageIndex: 0, level: 0),
+            BookTocEntry(title: '1.1 Lập thể', pageIndex: 1, level: 1),
+          ],
+          pageTexts: const [
+            'Phản ứng SN2 xảy ra đồng thời theo cơ chế nghịch đảo cấu hình Walden.',
+            'Phản ứng SN1 đi qua trung gian carbocation phẳng.',
+          ],
+          chapters: const [
+            BookChapterData(
+              title: 'Chương 1: Cơ chế SN1/SN2',
+              htmlBody: '<p>SN2 và SN1</p>',
+              plainText: 'SN2 và SN1',
+              level: 0,
+            ),
+          ],
+        );
+
+        await appState.saveBookTextContent(sidecar);
+        // Sidecar is NOT embedded inside Notebook JSON
+        expect(book.toJson().containsKey('pageTexts'), isFalse);
+        expect(book.toJson().containsKey('chapters'), isFalse);
+
+        final loadedSidecar = await appState.loadBookTextContent(book.id);
+        expect(loadedSidecar, isNotNull);
+        expect(loadedSidecar!.sourceFormat, 'epub');
+        expect(loadedSidecar.toc.length, 2);
+        expect(loadedSidecar.pageTexts[0], contains('Walden'));
+
+        // Typography & theme prefs persist in pen_prefs.json
+        appState.setBookReadingTheme(BookReadingTheme.eInkGray);
+        appState.setBookFontFamily(BookFontFamily.sans);
+        appState.setBookFontSize(22.0);
+        appState.setBookLineHeight(1.85);
+        appState.setBookHorizontalMargin(64.0);
+        await appState.storage.flushSidecarWrites();
+
+        final reloaded = AppState(
+          storage: LocalStorageService(baseDirectory: tempDir),
+        );
+        try {
+          await reloaded.loadAll();
+          expect(reloaded.bookReadingTheme, BookReadingTheme.eInkGray);
+          expect(reloaded.bookFontFamily, BookFontFamily.sans);
+          expect(reloaded.bookFontSize, closeTo(22.0, 1e-6));
+          expect(reloaded.bookLineHeight, closeTo(1.85, 1e-6));
+          expect(reloaded.bookHorizontalMargin, closeTo(64.0, 1e-6));
+        } finally {
+          reloaded.dispose();
+        }
+
+        // createNoteFromBookExcerpt -> new ChemNote notebook
+        final createdNote = await appState.createNoteFromBookExcerpt(
+          bookTitle: book.title,
+          pageNumber: 1,
+          excerpt: 'Phản ứng SN2 nghịch đảo cấu hình.',
+        );
+        expect(createdNote.isBook, isFalse);
+        expect(createdNote.title, 'Ghi chú: Hóa Hữu Cơ Nâng Cao');
+        expect(createdNote.pages.length, 1);
+        expect(
+          createdNote.pages.first.textElements.first.text,
+          contains('— Trích từ "Hóa Hữu Cơ Nâng Cao" (Trang 1)'),
+        );
+
+        // createNoteFromBookExcerpt -> append to existing notebook
+        final appendedNote = await appState.createNoteFromBookExcerpt(
+          bookTitle: book.title,
+          pageNumber: 2,
+          excerpt: 'Trung gian carbocation phẳng.',
+          targetNotebookId: createdNote.id,
+        );
+        expect(appendedNote.id, createdNote.id);
+        expect(appendedNote.pages.length, 2);
+        expect(
+          appendedNote.pages.last.textElements.first.text,
+          contains('Trang 2'),
+        );
+
+        // Deleting book also cleans up sidecar file
+        await appState.deleteNotebook(book.id);
+        expect(await appState.loadBookTextContent(book.id), isNull);
+      } finally {
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+  });
+
+  group('Phase 2: Book Reader Sheets & Google Drive Book Sync', () {
+    testWidgets('showBookAppearanceSheet updates 4 themes & triggers reformat; showBookTocAndToolsSheet jumps & creates note', (tester) async {
+      tester.view.physicalSize = const Size(760, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_sheets_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      addTearDown(() async {
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      });
+
+      final now = DateTime.utc(2026, 9, 6, 8, 0);
+      final book = Notebook(
+        id: 'sheet-book-1',
+        title: 'Sách Hóa Học Tập 2',
+        pages: [
+          _makePage('sb-0', 0, now, isBookmarked: true),
+          _makePage('sb-1', 1, now),
+        ],
+        createdAt: now,
+        updatedAt: now,
+        isBook: true,
+      );
+      final content = BookTextContent(
+        bookId: book.id,
+        sourceFormat: 'epub',
+        toc: const [
+          BookTocEntry(title: 'Chương 1: Động hóa học', pageIndex: 0, level: 0),
+          BookTocEntry(title: 'Chương 2: Xúc tác', pageIndex: 1, level: 0),
+        ],
+        pageTexts: const [
+          'Tốc độ phản ứng phụ thuộc vào năng lượng hoạt hóa.\n\nChất xúc tác làm giảm năng lượng hoạt hóa.',
+          'Xúc tác đồng thể và dị thể.',
+        ],
+        chapters: const [
+          BookChapterData(
+            title: 'Chương 1: Động hóa học',
+            htmlBody: '<p>Động hóa học</p>',
+            plainText: 'Động hóa học',
+          ),
+        ],
+      );
+
+      bool reformattedCalled = false;
+      int? jumpedPage;
+      String? capturedExcerpt;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Column(
+                children: [
+                  ElevatedButton(
+                    onPressed: () => showBookAppearanceSheet(
+                      context: ctx,
+                      appState: appState,
+                      hasReflowableChapters: true,
+                      onReformatEbook: () async => reformattedCalled = true,
+                    ),
+                    child: const Text('Open Appearance'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showBookTocAndToolsSheet(
+                      context: ctx,
+                      appState: appState,
+                      book: book,
+                      currentPageIndex: 0,
+                      textContent: content,
+                      onJumpToPage: (idx) => jumpedPage = idx,
+                      onCreateNoteFromExcerpt: (excerpt, _) async {
+                        capturedExcerpt = excerpt;
+                      },
+                      initialTabIndex: 0,
+                    ),
+                    child: const Text('Open TOC'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () => showBookTocAndToolsSheet(
+                      context: ctx,
+                      appState: appState,
+                      book: book,
+                      currentPageIndex: 0,
+                      textContent: content,
+                      onJumpToPage: (idx) => jumpedPage = idx,
+                      onCreateNoteFromExcerpt: (excerpt, _) async {
+                        capturedExcerpt = excerpt;
+                      },
+                      initialTabIndex: 1,
+                    ),
+                    child: const Text('Open TTS & Excerpt'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Appearance sheet: 4 themes + reformat button
+      await tester.tap(find.text('Open Appearance'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Trắng'), findsOneWidget);
+      expect(find.text('Kem'), findsOneWidget);
+      expect(find.text('Xám eInk'), findsOneWidget);
+      expect(find.text('Tối'), findsOneWidget);
+
+      await tester.tap(find.text('Xám eInk'));
+      await tester.pump();
+      expect(appState.bookReadingTheme, BookReadingTheme.eInkGray);
+
+      await tester.tap(find.text('Áp dụng bố cục chữ cho sách'));
+      await tester.pumpAndSettle();
+      expect(reformattedCalled, isTrue);
+
+      // 2. TOC tab: renders chapters & jumps on tap
+      await tester.tap(find.text('Open TOC'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chương 1: Động hóa học'), findsOneWidget);
+      expect(find.text('Chương 2: Xúc tác'), findsOneWidget);
+      await tester.tap(find.text('Chương 2: Xúc tác'));
+      await tester.pumpAndSettle();
+      expect(jumpedPage, 1);
+
+      // 3. TTS & Excerpt tab: renders TTS bar & creates note from excerpt
+      await tester.tap(find.text('Open TTS & Excerpt'));
+      await tester.pumpAndSettle();
+      expect(find.text('EN Tiếng Anh'), findsOneWidget);
+      expect(find.text('VI Tiếng Việt'), findsOneWidget);
+      expect(find.text('Đọc ngay'), findsOneWidget);
+      expect(find.text('Tạo sổ ghi chú mới'), findsOneWidget);
+
+      final createBtn = find.text('Tạo trang ghi chú từ đoạn này');
+      await tester.ensureVisible(createBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(createBtn);
+      await tester.pumpAndSettle();
+      expect(
+        capturedExcerpt,
+        'Tốc độ phản ứng phụ thuộc vào năng lượng hoạt hóa.',
+      );
+    });
+
+    test('SyncManager syncs Book JSON, custom cover, and books_content sidecar two-way in Demo Drive mode', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_book_sync_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      final syncManager = SyncManager(
+        appState: appState,
+        attachConnectivityListener: false,
+        debounceDuration: const Duration(milliseconds: 20),
+      );
+
+      try {
+        expect(
+          SyncManager.bookContentRemoteAssetKey('book-abc'),
+          'book_content_book-abc.json',
+        );
+
+        final root = await appState.storage.getRootDirectory();
+        final coverFile = File(
+          '${root.path}${Platform.pathSeparator}covers${Platform.pathSeparator}book_cover_demo.png',
+        );
+        await coverFile.parent.create(recursive: true);
+        await coverFile.writeAsBytes(const <int>[137, 80, 78, 71, 13, 10, 26, 10]);
+
+        final now = DateTime.utc(2026, 9, 7, 10, 0);
+        final book = await appState.createBook(
+          title: 'Sách Đồng Bộ Drive',
+          author: 'Atkins',
+          pages: [_makePage('ds-0', 0, now)],
+          customCoverImagePath: coverFile.path,
+          useFirstPageAsCover: false,
+        );
+        expect(book.syncStatus, SyncStatus.pendingUpload);
+
+        await appState.saveBookTextContent(
+          BookTextContent(
+            bookId: book.id,
+            sourceFormat: 'epub',
+            toc: const [BookTocEntry(title: 'Mở đầu', pageIndex: 0, level: 0)],
+            pageTexts: const ['Nội dung đồng bộ hai chiều qua Google Drive.'],
+            chapters: const [
+              BookChapterData(
+                title: 'Mở đầu',
+                htmlBody: '<p>Nội dung đồng bộ</p>',
+                plainText: 'Nội dung đồng bộ',
+              ),
+            ],
+          ),
+        );
+
+        // Sign in Demo Drive and push Book JSON + cover + sidecar
+        await syncManager.authService.signInDemo();
+        await syncManager.syncNow(isManualSync: true);
+
+        final syncedBook = appState.getNotebookById(book.id)!;
+        expect(syncedBook.driveFileId, isNotNull);
+        expect(syncedBook.syncStatus, SyncStatus.synced);
+
+        // Simulate new device / missing local cover & missing local sidecar -> restoreFromDrive hydrates both!
+        if (await coverFile.exists()) {
+          await coverFile.delete();
+        }
+        await appState.storage.deleteBookContent(book.id);
+        expect(await appState.loadBookTextContent(book.id), isNull);
+
+        await syncManager.restoreFromDrive();
+        final restoredBook = appState.getNotebookById(book.id)!;
+        expect(restoredBook.isBook, isTrue);
+        expect(restoredBook.bookAuthor, 'Atkins');
+        expect(restoredBook.customCoverImagePath, isNotNull);
+        expect(await File(restoredBook.customCoverImagePath!).exists(), isTrue);
+
+        final restoredSidecar = await appState.loadBookTextContent(book.id);
+        expect(restoredSidecar, isNotNull);
+        expect(restoredSidecar!.toc.first.title, 'Mở đầu');
+        expect(
+          restoredSidecar.pageTexts.first,
+          contains('Google Drive'),
+        );
+
+        // Deleting book queues Drive cleanup & clears cleanly on sync
+        await appState.deleteNotebook(book.id);
+        expect(syncManager.pendingDeleteNotebookIds, contains(book.id));
+        await syncManager.syncNow(isManualSync: true);
+        expect(syncManager.pendingDeleteNotebookIds, isNot(contains(book.id)));
+      } finally {
+        syncManager.dispose();
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+  });
+}

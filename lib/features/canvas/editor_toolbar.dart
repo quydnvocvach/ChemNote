@@ -6,6 +6,7 @@ import '../../core/models/drawing_elements.dart';
 import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
 import '../../core/services/app_updater_service.dart';
+import '../books/book_models.dart';
 import 'paper_templates.dart';
 
 /// Active interaction tool in the Huawei Notes × GoodNotes 6 editor.
@@ -181,6 +182,15 @@ class EditorTabBar extends StatelessWidget {
   final VoidCallback onOpenPageGrid;
   final VoidCallback onOpenChemistryHub;
   final VoidCallback onOpenSettingsDrawer;
+  final bool bookMode;
+  final BookViewMode bookViewMode;
+  final VoidCallback? onToggleBookViewMode;
+  final bool bookFlipSoundEnabled;
+  final VoidCallback? onToggleBookFlipSound;
+  final bool isCurrentPageBookmarked;
+  final VoidCallback? onToggleBookmarkQuick;
+  final VoidCallback? onOpenBookAppearance;
+  final VoidCallback? onOpenBookTocTools;
 
   const EditorTabBar({
     super.key,
@@ -195,6 +205,15 @@ class EditorTabBar extends StatelessWidget {
     required this.onOpenPageGrid,
     required this.onOpenChemistryHub,
     required this.onOpenSettingsDrawer,
+    this.bookMode = false,
+    this.bookViewMode = BookViewMode.flip,
+    this.onToggleBookViewMode,
+    this.bookFlipSoundEnabled = true,
+    this.onToggleBookFlipSound,
+    this.isCurrentPageBookmarked = false,
+    this.onToggleBookmarkQuick,
+    this.onOpenBookAppearance,
+    this.onOpenBookTocTools,
   });
 
   @override
@@ -223,20 +242,22 @@ class EditorTabBar extends StatelessWidget {
             children: [
               _ChromeIconBtn(
                 icon: Icons.arrow_back_ios_new_rounded,
-                tooltip: 'Quay lại thư viện',
+                tooltip:
+                    bookMode ? 'Quay lại Thế giới Sách' : 'Quay lại thư viện',
                 color: fg,
                 onTap: onBack,
               ),
               const SizedBox(width: 2),
-              // Multi-notebook tab strip
+              // Multi-notebook tab strip (compact book title strip in bookMode)
               Expanded(
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(vertical: 6),
-                  itemCount: openNotebooks.length + 1,
+                  itemCount:
+                      bookMode ? openNotebooks.length : openNotebooks.length + 1,
                   separatorBuilder: (_, __) => const SizedBox(width: 6),
                   itemBuilder: (ctx, i) {
-                    if (i == openNotebooks.length) {
+                    if (!bookMode && i == openNotebooks.length) {
                       return Tooltip(
                         message: 'Chuyển / Mở thêm sổ tay',
                         child: InkWell(
@@ -265,8 +286,10 @@ class EditorTabBar extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 140),
-                        constraints:
-                            const BoxConstraints(maxWidth: 180, minWidth: 92),
+                        constraints: BoxConstraints(
+                          maxWidth: bookMode ? 220 : 180,
+                          minWidth: bookMode ? 80 : 92,
+                        ),
                         padding: const EdgeInsets.only(left: 11, right: 6),
                         decoration: BoxDecoration(
                           color: isActive
@@ -283,6 +306,15 @@ class EditorTabBar extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            if (bookMode) ...[
+                              Icon(
+                                Icons.menu_book_rounded,
+                                size: 13.5,
+                                color:
+                                    isActive ? EditorColors.activeBlue : muted,
+                              ),
+                              const SizedBox(width: 5),
+                            ],
                             Flexible(
                               child: Text(
                                 nb.title,
@@ -320,111 +352,237 @@ class EditorTabBar extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 4),
-              // Top-Right `+` Circle Button = 5-Item Insert Dropdown Menu
-              PopupMenuButton<InsertMenuAction>(
-                tooltip: 'Thêm trang / Tệp đính kèm / Hình ảnh / PDF / DOC',
-                color: isDark ? EditorColors.obsidianSurface : Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(color: border),
+              if (bookMode)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: (MediaQuery.sizeOf(context).width * 0.72)
+                        .clamp(220.0, 520.0)
+                        .toDouble(),
+                  ),
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (onToggleBookViewMode != null)
+                          Tooltip(
+                            message: bookViewMode == BookViewMode.flip
+                                ? 'Chế độ Lật trang (Nhấn để chuyển sang Lướt trang)'
+                                : 'Chế độ Lướt trang (Nhấn để chuyển sang Lật trang)',
+                            child: InkWell(
+                              onTap: onToggleBookViewMode,
+                              borderRadius: BorderRadius.circular(14),
+                              child: Container(
+                                height: 30,
+                                margin:
+                                    const EdgeInsets.symmetric(horizontal: 2),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8),
+                                decoration: BoxDecoration(
+                                  color: EditorColors.activeBlue
+                                      .withAlpha(isDark ? 42 : 26),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color:
+                                        EditorColors.activeBlue.withAlpha(140),
+                                    width: 1,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      bookViewMode == BookViewMode.flip
+                                          ? Icons.auto_stories_outlined
+                                          : Icons.view_day_outlined,
+                                      size: 15,
+                                      color: EditorColors.activeBlue,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      bookViewMode.labelVi,
+                                      style: const TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: EditorColors.activeBlue,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (onOpenBookAppearance != null)
+                          _ChromeIconBtn(
+                            icon: Icons.text_fields_rounded,
+                            tooltip: 'Giao diện đọc (4 nền · Cỡ chữ · Lề)',
+                            color: fg,
+                            onTap: onOpenBookAppearance!,
+                          ),
+                        if (onOpenBookTocTools != null)
+                          _ChromeIconBtn(
+                            icon: Icons.menu_book_rounded,
+                            tooltip: 'Mục lục · Nghe đọc TTS · Trích ghi chú',
+                            color: fg,
+                            onTap: onOpenBookTocTools!,
+                          ),
+                        if (onToggleBookFlipSound != null)
+                          _ChromeIconBtn(
+                            icon: bookFlipSoundEnabled
+                                ? Icons.volume_up_rounded
+                                : Icons.volume_off_rounded,
+                            tooltip: bookFlipSoundEnabled
+                                ? 'Âm thanh lật sách: Đang bật'
+                                : 'Âm thanh lật sách: Đang tắt',
+                            color: bookFlipSoundEnabled
+                                ? EditorColors.activeBlue
+                                : muted,
+                            isActive: bookFlipSoundEnabled,
+                            onTap: onToggleBookFlipSound!,
+                          ),
+                        if (onToggleBookmarkQuick != null)
+                          _ChromeIconBtn(
+                            icon: isCurrentPageBookmarked
+                                ? Icons.bookmark_rounded
+                                : Icons.bookmark_border_rounded,
+                            tooltip: isCurrentPageBookmarked
+                                ? 'Bỏ đánh dấu trang này'
+                                : 'Đánh dấu trang này',
+                            color: isCurrentPageBookmarked
+                                ? EditorColors.starGold
+                                : fg,
+                            isActive: isCurrentPageBookmarked,
+                            onTap: onToggleBookmarkQuick!,
+                          ),
+                        _ChromeIconBtn(
+                          icon: Icons.search_rounded,
+                          tooltip: 'Tìm kiếm trong sách',
+                          color: fg,
+                          onTap: onOpenSearch,
+                        ),
+                        _ChromeIconBtn(
+                          icon: Icons.grid_view_rounded,
+                          tooltip: 'Danh sách trang & Mục lục',
+                          color: fg,
+                          onTap: onOpenPageGrid,
+                        ),
+                        _ChromeIconBtn(
+                          icon: Icons.more_horiz_rounded,
+                          tooltip: 'Cài đặt trang & Sổ tay',
+                          color: fg,
+                          onTap: onOpenSettingsDrawer,
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              else ...[
+                // Top-Right `+` Circle Button = 5-Item Insert Dropdown Menu
+                PopupMenuButton<InsertMenuAction>(
+                  tooltip: 'Thêm trang / Tệp đính kèm / Hình ảnh / PDF / DOC',
+                  color: isDark ? EditorColors.obsidianSurface : Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(color: border),
+                  ),
+                  offset: const Offset(0, 42),
+                  onSelected: onInsertAction,
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: InsertMenuAction.newPage,
+                      child: _InsertMenuRow(
+                        icon: Icons.note_add_outlined,
+                        label: 'Trang mới',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.newWhiteboard,
+                      child: _InsertMenuRow(
+                        icon: Icons.dashboard_customize_outlined,
+                        label: 'Thêm Bảng vô cực',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.stickyNote,
+                      child: _InsertMenuRow(
+                        icon: Icons.sticky_note_2_outlined,
+                        label: 'Thêm Giấy nhớ dán',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.attachment,
+                      child: _InsertMenuRow(
+                        icon: Icons.attach_file_rounded,
+                        label: 'Thêm tệp tin đính kèm',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.image,
+                      child: _InsertMenuRow(
+                        icon: Icons.add_photo_alternate_outlined,
+                        label: 'Nhập hình ảnh',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.pdf,
+                      child: _InsertMenuRow(
+                        icon: Icons.picture_as_pdf_outlined,
+                        label: 'Nhập tệp tin PDF',
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: InsertMenuAction.docPpt,
+                      child: _InsertMenuRow(
+                        icon: Icons.description_outlined,
+                        label: 'Nhập DOC/PPT',
+                      ),
+                    ),
+                  ],
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    margin: const EdgeInsets.symmetric(horizontal: 3),
+                    decoration: BoxDecoration(
+                      color: EditorColors.activeBlue.withAlpha(36),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: EditorColors.activeBlue.withAlpha(170),
+                        width: 1.2,
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.add_rounded,
+                      size: 19,
+                      color: EditorColors.activeBlue,
+                    ),
+                  ),
                 ),
-                offset: const Offset(0, 42),
-                onSelected: onInsertAction,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: InsertMenuAction.newPage,
-                    child: _InsertMenuRow(
-                      icon: Icons.note_add_outlined,
-                      label: 'Trang mới',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.newWhiteboard,
-                    child: _InsertMenuRow(
-                      icon: Icons.dashboard_customize_outlined,
-                      label: 'Thêm Bảng vô cực',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.stickyNote,
-                    child: _InsertMenuRow(
-                      icon: Icons.sticky_note_2_outlined,
-                      label: 'Thêm Giấy nhớ dán',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.attachment,
-                    child: _InsertMenuRow(
-                      icon: Icons.attach_file_rounded,
-                      label: 'Thêm tệp tin đính kèm',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.image,
-                    child: _InsertMenuRow(
-                      icon: Icons.add_photo_alternate_outlined,
-                      label: 'Nhập hình ảnh',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.pdf,
-                    child: _InsertMenuRow(
-                      icon: Icons.picture_as_pdf_outlined,
-                      label: 'Nhập tệp tin PDF',
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: InsertMenuAction.docPpt,
-                    child: _InsertMenuRow(
-                      icon: Icons.description_outlined,
-                      label: 'Nhập DOC/PPT',
-                    ),
-                  ),
-                ],
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  margin: const EdgeInsets.symmetric(horizontal: 3),
-                  decoration: BoxDecoration(
-                    color: EditorColors.activeBlue.withAlpha(36),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: EditorColors.activeBlue.withAlpha(170),
-                      width: 1.2,
-                    ),
-                  ),
-                  child: const Icon(
-                    Icons.add_rounded,
-                    size: 19,
-                    color: EditorColors.activeBlue,
-                  ),
+                _ChromeIconBtn(
+                  icon: Icons.search_rounded,
+                  tooltip: 'Tìm kiếm trong sổ tay',
+                  color: fg,
+                  onTap: onOpenSearch,
                 ),
-              ),
-              _ChromeIconBtn(
-                icon: Icons.search_rounded,
-                tooltip: 'Tìm kiếm trong sổ tay',
-                color: fg,
-                onTap: onOpenSearch,
-              ),
-              _ChromeIconBtn(
-                icon: Icons.grid_view_rounded,
-                tooltip: 'Danh sách trang & Mục lục',
-                color: fg,
-                onTap: onOpenPageGrid,
-              ),
-              _ChromeIconBtn(
-                icon: Icons.science_outlined,
-                tooltip: 'Công cụ Hóa học',
-                color: EditorColors.activeBlue,
-                isActive: true,
-                onTap: onOpenChemistryHub,
-              ),
-              _ChromeIconBtn(
-                icon: Icons.more_horiz_rounded,
-                tooltip: 'Cài đặt trang & Sổ tay',
-                color: fg,
-                onTap: onOpenSettingsDrawer,
-              ),
+                _ChromeIconBtn(
+                  icon: Icons.grid_view_rounded,
+                  tooltip: 'Danh sách trang & Mục lục',
+                  color: fg,
+                  onTap: onOpenPageGrid,
+                ),
+                _ChromeIconBtn(
+                  icon: Icons.science_outlined,
+                  tooltip: 'Công cụ Hóa học',
+                  color: EditorColors.activeBlue,
+                  isActive: true,
+                  onTap: onOpenChemistryHub,
+                ),
+                _ChromeIconBtn(
+                  icon: Icons.more_horiz_rounded,
+                  tooltip: 'Cài đặt trang & Sổ tay',
+                  color: fg,
+                  onTap: onOpenSettingsDrawer,
+                ),
+              ],
             ],
           ),
         ),
@@ -483,6 +641,7 @@ class EditorToolBar extends StatelessWidget {
   final VoidCallback onToggleAudioRecording;
   final ValueChanged<Color> onSelectColor;
   final VoidCallback onOpenColorPalette;
+  final bool bookMode;
 
   const EditorToolBar({
     super.key,
@@ -513,6 +672,7 @@ class EditorToolBar extends StatelessWidget {
     required this.onToggleAudioRecording,
     required this.onSelectColor,
     required this.onOpenColorPalette,
+    this.bookMode = false,
   });
 
   @override
@@ -527,6 +687,136 @@ class EditorToolBar extends StatelessWidget {
     final quickColors = activeTool == EditorTool.highlighter
         ? EditorColors.highlighterSwatches.take(3).toList()
         : EditorColors.penSwatches.take(3).toList();
+
+    if (bookMode) {
+      return Container(
+        height: 48,
+        decoration: BoxDecoration(
+          color: bg,
+          border: Border(bottom: BorderSide(color: border)),
+        ),
+        child: Center(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _ChromeIconBtn(
+                  icon: Icons.undo_rounded,
+                  tooltip: 'Hoàn tác (Chạm 2 ngón)',
+                  color: fg,
+                  enabled: canUndo,
+                  onTap: onUndo,
+                ),
+                _ChromeIconBtn(
+                  icon: Icons.redo_rounded,
+                  tooltip: 'Làm lại (Chạm 3 ngón)',
+                  color: fg,
+                  enabled: canRedo,
+                  onTap: onRedo,
+                ),
+                _vDivider(border),
+                // Bút
+                _ChromeIconBtn(
+                  icon: _penIcon(lastPenTool),
+                  tooltip:
+                      '${lastPenTool.labelVi} (Nhấn lần nữa để chỉnh nét, độ mờ & ghim sao)',
+                  color: fg,
+                  isActive: activeTool.isPenFamily,
+                  onTap: () {
+                    if (activeTool.isPenFamily) {
+                      onOpenPenPopover();
+                    } else {
+                      onSelectTool(lastPenTool);
+                    }
+                  },
+                ),
+                // Bút highlight
+                _ChromeIconBtn(
+                  icon: Icons.border_color_outlined,
+                  tooltip:
+                      'Bút dạ quang (Nhấn lần nữa để chỉnh cỡ & ghim sao)',
+                  color: fg,
+                  isActive: activeTool == EditorTool.highlighter,
+                  onTap: () {
+                    if (activeTool == EditorTool.highlighter) {
+                      onOpenPenPopover();
+                    } else {
+                      onSelectTool(EditorTool.highlighter);
+                    }
+                  },
+                ),
+                // Lasso
+                _ChromeIconBtn(
+                  icon: Icons.gesture_rounded,
+                  customIcon: _DashedCircleLassoIcon(
+                    color: activeTool == EditorTool.lasso
+                        ? EditorColors.activeBlue
+                        : fg,
+                  ),
+                  tooltip: 'Lasso chọn tự do',
+                  color: fg,
+                  isActive: activeTool == EditorTool.lasso,
+                  onTap: () => onSelectTool(EditorTool.lasso),
+                ),
+                // Pointer
+                _ChromeIconBtn(
+                  icon: Icons.flare_rounded,
+                  tooltip: 'Con trỏ Laser',
+                  color: fg,
+                  isActive: activeTool == EditorTool.laserPointer,
+                  onTap: () => onSelectTool(EditorTool.laserPointer),
+                ),
+                _vDivider(border),
+                // 2 tính năng bàn tay
+                _ChromeIconBtn(
+                  icon: Icons.do_not_touch_outlined,
+                  tooltip: palmRejectionEnabled
+                      ? 'Khoá lòng bàn tay: ĐANG BẬT (Bút viết · 1 ngón tay cuộn trang)'
+                      : 'Khoá lòng bàn tay: ĐANG TẮT (1 ngón viết · 2 ngón thu phóng/cuộn)',
+                  color: fg,
+                  isActive: palmRejectionEnabled,
+                  onTap: onTogglePalmRejection,
+                ),
+                _ChromeIconBtn(
+                  icon: Icons.pan_tool_alt_outlined,
+                  tooltip: stylusPanMode
+                      ? 'Chế độ Bút cuộn trang: ĐANG BẬT (Bút chỉ cuộn & nhấn nút, không viết)'
+                      : 'Chế độ Bút cuộn trang: ĐANG TẮT (Bút chỉ dùng để viết/công cụ)',
+                  color: fg,
+                  isActive: stylusPanMode,
+                  enabled: onToggleStylusPan != null,
+                  onTap: onToggleStylusPan ?? () {},
+                ),
+                _vDivider(border),
+                // Bộ màu
+                for (final c in quickColors)
+                  _QuickColorDot(
+                    color: c,
+                    // ignore: deprecated_member_use
+                    isSelected: activeColor.value == c.value,
+                    onTap: () {
+                      // ignore: deprecated_member_use
+                      if (activeColor.value == c.value) {
+                        onOpenColorPalette();
+                      } else {
+                        onSelectColor(c);
+                      }
+                    },
+                  ),
+                _ChromeIconBtn(
+                  icon: Icons.palette_outlined,
+                  tooltip: 'Bảng màu đầy đủ',
+                  color: fg,
+                  onTap: onOpenColorPalette,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       height: 48,
@@ -2507,6 +2797,10 @@ class EditorSettingsDrawer extends StatelessWidget {
   final ValueChanged<bool>? onToggleZoomWindow;
   final bool textBoxActive;
   final VoidCallback? onToggleTextBox;
+  final bool bookMode;
+  final ValueChanged<BookViewMode>? onChangeBookViewMode;
+  final VoidCallback? onOpenBookAppearance;
+  final VoidCallback? onOpenBookTocTools;
 
   const EditorSettingsDrawer({
     super.key,
@@ -2533,6 +2827,10 @@ class EditorSettingsDrawer extends StatelessWidget {
     this.onToggleZoomWindow,
     this.textBoxActive = false,
     this.onToggleTextBox,
+    this.bookMode = false,
+    this.onChangeBookViewMode,
+    this.onOpenBookAppearance,
+    this.onOpenBookTocTools,
   });
 
   @override
@@ -2725,6 +3023,69 @@ class EditorSettingsDrawer extends StatelessWidget {
               },
             ),
             const Divider(height: 24),
+            if (bookMode) ...[
+              _sectionLabel('Chế độ đọc sách'),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                child: Row(
+                  children: [
+                    for (final mode in BookViewMode.values) ...[
+                      Expanded(
+                        child: _bookViewModeChip(
+                          isDark: isDark,
+                          mode: mode,
+                          selected: appState.bookViewMode == mode,
+                          onTap: () {
+                            if (onChangeBookViewMode != null) {
+                              onChangeBookViewMode!(mode);
+                            } else {
+                              appState.setBookViewMode(mode);
+                            }
+                          },
+                        ),
+                      ),
+                      if (mode == BookViewMode.flip) const SizedBox(width: 8),
+                    ],
+                  ],
+                ),
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                secondary: Icon(
+                  appState.bookFlipSoundEnabled
+                      ? Icons.volume_up_rounded
+                      : Icons.volume_off_rounded,
+                  size: 20,
+                ),
+                title: const Text('Âm thanh lật sách chân thật'),
+                subtitle: const Text(
+                  'Phát tiếng sột soạt trang giấy khi lật sách',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                value: appState.bookFlipSoundEnabled,
+                onChanged: appState.setBookFlipSoundEnabled,
+              ),
+              if (onOpenBookAppearance != null)
+                _drawerTile(
+                  icon: Icons.text_fields_rounded,
+                  title: 'Giao diện đọc (4 nền · Cỡ chữ · Lề)',
+                  onTap: () {
+                    Navigator.pop(context);
+                    onOpenBookAppearance!();
+                  },
+                ),
+              if (onOpenBookTocTools != null)
+                _drawerTile(
+                  icon: Icons.menu_book_rounded,
+                  title: 'Mục lục · Nghe đọc TTS · Trích ghi chú',
+                  onTap: () {
+                    Navigator.pop(context);
+                    onOpenBookTocTools!();
+                  },
+                ),
+              const Divider(height: 24),
+            ],
             _sectionLabel('Cài đặt nâng cao (MatePad & M-Pencil 3)'),
             _drawerTile(
               icon: notebook.isLocked
@@ -2743,13 +3104,31 @@ class EditorSettingsDrawer extends StatelessWidget {
               contentPadding: const EdgeInsets.symmetric(horizontal: 4),
               title: const Text('Cuộn dọc liên tiếp'),
               subtitle: Text(
-                appState.verticalContinuousScroll
-                    ? 'Đang bật (Kéo xuống để thêm trang)'
-                    : 'Đang dùng lật trang ngang',
+                bookMode
+                    ? (appState.bookViewMode == BookViewMode.scroll
+                        ? 'Đang dùng chế độ Lướt trang'
+                        : 'Đang dùng chế độ Lật trang')
+                    : (appState.verticalContinuousScroll
+                        ? 'Đang bật (Kéo xuống để thêm trang)'
+                        : 'Đang dùng lật trang ngang'),
                 style: const TextStyle(fontSize: 11.5),
               ),
-              value: appState.verticalContinuousScroll,
-              onChanged: appState.setVerticalContinuousScroll,
+              value: bookMode
+                  ? appState.bookViewMode == BookViewMode.scroll
+                  : appState.verticalContinuousScroll,
+              onChanged: (v) {
+                if (bookMode) {
+                  final nextMode =
+                      v ? BookViewMode.scroll : BookViewMode.flip;
+                  if (onChangeBookViewMode != null) {
+                    onChangeBookViewMode!(nextMode);
+                  } else {
+                    appState.setBookViewMode(nextMode);
+                  }
+                } else {
+                  appState.setVerticalContinuousScroll(v);
+                }
+              },
             ),
             SwitchListTile(
               dense: true,
@@ -2846,6 +3225,62 @@ class EditorSettingsDrawer extends StatelessWidget {
       leading: Icon(icon, size: 20, color: color),
       title: Text(title, style: TextStyle(fontSize: 13.5, color: color)),
       onTap: onTap,
+    );
+  }
+
+  Widget _bookViewModeChip({
+    required bool isDark,
+    required BookViewMode mode,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final pillBg = isDark ? EditorColors.obsidianPill : EditorColors.lightPill;
+    final fg =
+        isDark ? const Color(0xFFE2E8F0) : EditorColors.lightTextPrimary;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        decoration: BoxDecoration(
+          color: selected
+              ? EditorColors.activeBlue.withAlpha(isDark ? 48 : 30)
+              : pillBg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected
+                ? EditorColors.activeBlue.withAlpha(180)
+                : Colors.transparent,
+            width: 1.1,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(
+              mode == BookViewMode.flip
+                  ? Icons.auto_stories_outlined
+                  : Icons.view_day_outlined,
+              size: 16,
+              color: selected ? EditorColors.activeBlue : fg,
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                mode.labelVi,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: selected ? EditorColors.activeBlue : fg,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
