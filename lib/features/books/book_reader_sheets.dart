@@ -50,7 +50,7 @@ Future<void> showBookAppearanceSheet({
               appState.bookHorizontalMargin.clamp(20.0, 96.0).toDouble();
 
           return DraggableScrollableSheet(
-            initialChildSize: 0.72,
+            initialChildSize: 0.80,
             minChildSize: 0.48,
             maxChildSize: 0.92,
             expand: false,
@@ -1262,15 +1262,19 @@ class _TypographySliderTile extends StatelessWidget {
           children: [
             Icon(icon, size: 17, color: muted),
             const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: fg,
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             Text(
               valueBadge,
               style: const TextStyle(

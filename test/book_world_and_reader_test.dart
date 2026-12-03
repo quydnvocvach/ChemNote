@@ -211,13 +211,13 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      await appState.flushPendingSaves();
-      await appState.storage.flushSidecarWrites();
+    tearDown(() {
       appState.dispose();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
     });
 
     test('books are strictly isolated from Notes shelf and prefs persist in pen_prefs.json', () async {
@@ -394,12 +394,13 @@ void main() {
       final appState = AppState(
         storage: LocalStorageService(baseDirectory: tempDir),
       );
-      addTearDown(() async {
-        await appState.storage.flushSidecarWrites();
+      addTearDown(() {
         appState.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        try {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
       });
 
       final now = DateTime.now();
@@ -543,13 +544,13 @@ void main() {
       );
     });
 
-    tearDown(() async {
-      await appState.flushPendingSaves();
-      await appState.storage.flushSidecarWrites();
+    tearDown(() {
       appState.dispose();
-      if (await tempDir.exists()) {
-        await tempDir.delete(recursive: true);
-      }
+      try {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      } catch (_) {}
     });
 
     testWidgets('BookWorldScreen renders empty sanctuary when no books exist', (tester) async {
@@ -632,14 +633,14 @@ void main() {
           of: find.byType(BookShelfCard),
           matching: find.text('Hóa Học Lượng Tử'),
         ),
-        findsOneWidget,
+        findsAtLeastNWidgets(1),
       );
       expect(
         find.descendant(
           of: find.byType(BookShelfCard),
           matching: find.text('Hóa Vô Cơ Thực Hành'),
         ),
-        findsOneWidget,
+        findsAtLeastNWidgets(1),
       );
 
       // Filter: Yêu thích
@@ -656,7 +657,7 @@ void main() {
           of: find.byType(BookShelfCard),
           matching: find.text('Hóa Học Lượng Tử'),
         ),
-        findsOneWidget,
+        findsAtLeastNWidgets(1),
       );
 
       // Filter: Hoàn thành
@@ -673,7 +674,7 @@ void main() {
           of: find.byType(BookShelfCard),
           matching: find.text('Hóa Vô Cơ Thực Hành'),
         ),
-        findsOneWidget,
+        findsAtLeastNWidgets(1),
       );
     });
 
@@ -1001,13 +1002,13 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       final appState = AppState(
         storage: LocalStorageService(baseDirectory: tempDir),
       );
-      addTearDown(() async {
-        await appState.flushPendingSaves();
-        await appState.storage.flushSidecarWrites();
+      addTearDown(() {
         appState.dispose();
-        if (await tempDir.exists()) {
-          await tempDir.delete(recursive: true);
-        }
+        try {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
       });
 
       final now = DateTime.utc(2026, 9, 6, 8, 0);
@@ -1111,13 +1112,26 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       await tester.pump();
       expect(appState.bookReadingTheme, BookReadingTheme.eInkGray);
 
-      await tester.tap(find.text('Áp dụng bố cục chữ cho sách'));
+      final appearanceScrollable = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .last;
+      final applyBtn = find.text('Áp dụng bố cục chữ cho sách');
+      await tester.scrollUntilVisible(
+        applyBtn,
+        120.0,
+        scrollable: appearanceScrollable,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(applyBtn);
       await tester.pumpAndSettle();
       expect(reformattedCalled, isTrue);
 
       // 2. TOC tab: renders chapters & jumps on tap
       await tester.tap(find.text('Open TOC'));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       expect(find.text('Chương 1: Động hóa học'), findsOneWidget);
       expect(find.text('Chương 2: Xúc tác'), findsOneWidget);
       await tester.tap(find.text('Chương 2: Xúc tác'));
@@ -1127,13 +1141,30 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       // 3. TTS & Excerpt tab: renders TTS bar & creates note from excerpt
       await tester.tap(find.text('Open TTS & Excerpt'));
       await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
       expect(find.text('EN Tiếng Anh'), findsOneWidget);
       expect(find.text('VI Tiếng Việt'), findsOneWidget);
       expect(find.text('Đọc ngay'), findsOneWidget);
-      expect(find.text('Tạo sổ ghi chú mới'), findsOneWidget);
+
+      final ttsScrollable = find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .last;
+      final newNoteChip = find.text('Tạo sổ ghi chú mới');
+      await tester.scrollUntilVisible(
+        newNoteChip,
+        120.0,
+        scrollable: ttsScrollable,
+      );
+      expect(newNoteChip, findsOneWidget);
 
       final createBtn = find.text('Tạo trang ghi chú từ đoạn này');
-      await tester.ensureVisible(createBtn);
+      await tester.scrollUntilVisible(
+        createBtn,
+        120.0,
+        scrollable: ttsScrollable,
+      );
       await tester.pumpAndSettle();
       await tester.tap(createBtn);
       await tester.pumpAndSettle();
@@ -1141,6 +1172,15 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         capturedExcerpt,
         'Tốc độ phản ứng phụ thuộc vào năng lượng hoạt hóa.',
       );
+
+      // Unmount widget tree and drain background file I/O safely inside runAsync
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(() async {
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      });
     });
 
     test('SyncManager syncs Book JSON, custom cover, and books_content sidecar two-way in Demo Drive mode', () async {

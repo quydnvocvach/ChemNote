@@ -2847,12 +2847,16 @@ class EditorSettingsDrawer extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Text(
-                    'Trang ${activePageIndex + 1} / ${notebook.pages.length}',
-                    style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Text(
+                      'Trang ${activePageIndex + 1} / ${notebook.pages.length}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w700),
+                    ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -3242,7 +3246,7 @@ class EditorSettingsDrawer extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 140),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 9),
         decoration: BoxDecoration(
           color: selected
               ? EditorColors.activeBlue.withAlpha(isDark ? 48 : 30)
@@ -3265,7 +3269,7 @@ class EditorSettingsDrawer extends StatelessWidget {
               size: 16,
               color: selected ? EditorColors.activeBlue : fg,
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Flexible(
               child: Text(
                 mode.labelVi,
@@ -3325,14 +3329,18 @@ class _DrawerScrollSpeedSliderState extends State<_DrawerScrollSpeedSlider> {
         children: [
           Row(
             children: [
-              const Text(
-                'Tốc độ lướt trang',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
+              const Expanded(
+                child: Text(
+                  'Tốc độ lướt trang',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 '${_draftValue.toStringAsFixed(1)}×',
                 style: const TextStyle(
