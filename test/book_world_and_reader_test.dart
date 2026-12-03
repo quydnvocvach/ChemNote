@@ -1741,10 +1741,20 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         ),
       );
 
-      // Let async dart:io loadBookTextContent complete cleanly
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 120));
-      });
+      // Interleave runAsync + pump so each chained dart:io await inside
+      // BookReaderScreen._loadBookContent() completes cleanly in FakeAsync.
+      for (int i = 0; i < 16; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+        if (find
+            .textContaining('Chương 1: Nhiệt động học')
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
