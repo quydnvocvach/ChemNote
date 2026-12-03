@@ -1570,6 +1570,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private data class PaperFlipVariant(
+        val rawResName: String,
         val fileName: String,
         val seed: Long,
         val durationMs: Int,
@@ -1584,9 +1585,10 @@ class MainActivity : FlutterActivity() {
 
     private val pageFlipVariants = arrayOf(
         PaperFlipVariant(
+            rawResName = "page_flip_real_0",
             fileName = "page_flip_fwd_v3_0.wav",
             seed = 104729L,
-            durationMs = 320,
+            durationMs = 510,
             reverse = false,
             fStart = 1920.0,
             fMid = 680.0,
@@ -1596,9 +1598,10 @@ class MainActivity : FlutterActivity() {
             thumpHz = 245.0,
         ),
         PaperFlipVariant(
+            rawResName = "page_flip_real_1",
             fileName = "page_flip_fwd_v3_1.wav",
             seed = 224737L,
-            durationMs = 332,
+            durationMs = 460,
             reverse = false,
             fStart = 1820.0,
             fMid = 640.0,
@@ -1608,9 +1611,10 @@ class MainActivity : FlutterActivity() {
             thumpHz = 225.0,
         ),
         PaperFlipVariant(
+            rawResName = "page_flip_real_2",
             fileName = "page_flip_fwd_v3_2.wav",
             seed = 350377L,
-            durationMs = 308,
+            durationMs = 500,
             reverse = false,
             fStart = 2040.0,
             fMid = 730.0,
@@ -1620,9 +1624,10 @@ class MainActivity : FlutterActivity() {
             thumpHz = 265.0,
         ),
         PaperFlipVariant(
+            rawResName = "page_flip_real_back",
             fileName = "page_flip_back_v3.wav",
             seed = 499796L,
-            durationMs = 286,
+            durationMs = 360,
             reverse = true,
             fStart = 1680.0,
             fMid = 820.0,
@@ -1632,6 +1637,67 @@ class MainActivity : FlutterActivity() {
             thumpHz = 275.0,
         ),
     )
+
+    private fun resolveRawFlipResId(rawResName: String): Int {
+        return try {
+            resources.getIdentifier(rawResName, "raw", packageName)
+        } catch (_: Exception) {
+            0
+        }
+    }
+
+    private fun loadRawWavPcm(resId: Int): ShortArray? {
+        if (resId == 0) return null
+        return try {
+            val bytes = resources.openRawResource(resId).use { it.readBytes() }
+            if (bytes.size <= 44) return null
+            var dataStart = 44
+            var dataEnd = bytes.size
+            // Xác định chính xác vị trí chunk "data" trong tệp WAV chuẩn
+            if (bytes.size >= 12 &&
+                bytes[0] == 'R'.code.toByte() &&
+                bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() &&
+                bytes[3] == 'F'.code.toByte()
+            ) {
+                var pos = 12
+                while (pos + 8 <= bytes.size) {
+                    val isData = bytes[pos] == 'd'.code.toByte() &&
+                        bytes[pos + 1] == 'a'.code.toByte() &&
+                        bytes[pos + 2] == 't'.code.toByte() &&
+                        bytes[pos + 3] == 'a'.code.toByte()
+                    val chunkSize = (bytes[pos + 4].toInt() and 0xFF) or
+                        ((bytes[pos + 5].toInt() and 0xFF) shl 8) or
+                        ((bytes[pos + 6].toInt() and 0xFF) shl 16) or
+                        ((bytes[pos + 7].toInt() and 0xFF) shl 24)
+                    val bodyStart = pos + 8
+                    if (isData) {
+                        dataStart = bodyStart
+                        if (chunkSize > 0 && bodyStart + chunkSize <= bytes.size) {
+                            dataEnd = bodyStart + chunkSize
+                        }
+                        break
+                    }
+                    if (chunkSize < 0) break
+                    pos = bodyStart + chunkSize + (chunkSize and 1)
+                }
+            }
+            val byteCount = (dataEnd - dataStart).coerceAtLeast(0)
+            val sampleCount = byteCount / 2
+            if (sampleCount <= 0) return null
+            val pcm = ShortArray(sampleCount)
+            var p = dataStart
+            for (i in 0 until sampleCount) {
+                val lo = bytes[p].toInt() and 0xFF
+                val hi = bytes[p + 1].toInt() shl 8
+                pcm[i] = (hi or lo).toShort()
+                p += 2
+            }
+            pcm
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private fun ensurePageFlipSoundsPreloaded() {
         val pool: SoundPool
@@ -1659,14 +1725,11 @@ class MainActivity : FlutterActivity() {
 
         Thread {
             try {
-                val sfxDir = File(cacheDir, "chemnote_sfx")
-                if (!sfxDir.exists()) {
-                    sfxDir.mkdirs()
-                }
                 for (i in pageFlipVariants.indices) {
                     if (isActivityDestroyed) break
                     val variant = pageFlipVariants[i]
-                    val pcm = synthesizePaperFlipPcm(variant)
+                    val resId = resolveRawFlipResId(variant.rawResName)
+                    val pcm = loadRawWavPcm(resId) ?: synthesizePaperFlipPcm(variant)
                     var aborted = false
                     synchronized(pageFlipLock) {
                         if (isActivityDestroyed || pageFlipSoundPool !== pool) {
@@ -1681,17 +1744,33 @@ class MainActivity : FlutterActivity() {
                     }
                     if (aborted) break
 
-                    val wavFile = File(sfxDir, variant.fileName)
-                    if (!wavFile.exists() || wavFile.length() <= 44L) {
-                        writePcmToWav(wavFile, pcm)
+                    var fallbackWavPath: String? = null
+                    if (resId == 0) {
+                        val sfxDir = File(cacheDir, "chemnote_sfx")
+                        if (!sfxDir.exists()) {
+                            sfxDir.mkdirs()
+                        }
+                        val wavFile = File(sfxDir, variant.fileName)
+                        if (!wavFile.exists() || wavFile.length() <= 44L) {
+                            writePcmToWav(wavFile, pcm)
+                        }
+                        if (wavFile.exists() && wavFile.length() > 44L) {
+                            fallbackWavPath = wavFile.absolutePath
+                        }
                     }
-                    if (!wavFile.exists() || wavFile.length() <= 44L) continue
+
                     synchronized(pageFlipLock) {
                         if (isActivityDestroyed || pageFlipSoundPool !== pool) {
                             aborted = true
                         } else {
                             val soundId = runCatching {
-                                pool.load(wavFile.absolutePath, 1)
+                                if (resId != 0) {
+                                    pool.load(applicationContext, resId, 1)
+                                } else if (fallbackWavPath != null) {
+                                    pool.load(fallbackWavPath, 1)
+                                } else {
+                                    0
+                                }
                             }.getOrDefault(0)
                             if (soundId > 0) {
                                 if (variant.reverse) {
@@ -1718,11 +1797,11 @@ class MainActivity : FlutterActivity() {
         if (volume <= 0.001f || isActivityDestroyed) return false
         ensurePageFlipSoundsPreloaded()
 
-        val effectiveVol = (volume * (0.85f + 0.15f * intensity)).coerceIn(0.08f, 1.0f)
-        val jitter = 0.96f + pageFlipRandom.nextFloat() * 0.09f
-        val directionOffset = if (forward) 0f else 0.03f
-        val intensityOffset = (intensity - 1.0f) * 0.06f
-        val rate = (jitter + directionOffset + intensityOffset).coerceIn(0.92f, 1.14f)
+        val effectiveVol = (volume * (0.90f + 0.10f * intensity)).coerceIn(0.02f, 1.0f)
+        val jitter = 0.97f + pageFlipRandom.nextFloat() * 0.06f
+        val directionOffset = if (forward) 0f else 0.02f
+        val intensityOffset = (intensity - 1.0f) * 0.03f
+        val rate = (jitter + directionOffset + intensityOffset).coerceIn(0.94f, 1.08f)
 
         val pool: SoundPool?
         val soundId: Int
@@ -1767,7 +1846,8 @@ class MainActivity : FlutterActivity() {
 
         val chosenVariant = pageFlipVariants[chosenVariantIndex.coerceIn(0, pageFlipVariants.lastIndex)]
         val readyPcm = pcmBuffer ?: run {
-            val fresh = synthesizePaperFlipPcm(chosenVariant)
+            val resId = resolveRawFlipResId(chosenVariant.rawResName)
+            val fresh = loadRawWavPcm(resId) ?: synthesizePaperFlipPcm(chosenVariant)
             synchronized(pageFlipLock) {
                 if (chosenVariant.reverse) {
                     backwardFlipPcmBuffer = fresh
@@ -1821,7 +1901,7 @@ class MainActivity : FlutterActivity() {
                     .build()
                 track = built
                 if (built.state == AudioTrack.STATE_INITIALIZED) {
-                    built.setVolume(volume.coerceIn(0.08f, 1.0f))
+                    built.setVolume(volume.coerceIn(0.02f, 1.0f))
                     val targetRate = (sampleRate * rate).toInt().coerceIn(36000, 48000)
                     runCatching { built.playbackRate = targetRate }
                     built.play()
@@ -1834,7 +1914,7 @@ class MainActivity : FlutterActivity() {
                     if (offset > 0) {
                         playedViaTrack = true
                         val playbackMs = ((pcm.size.toLong() * 1000L) / targetRate.toLong()) + 120L
-                        Thread.sleep(playbackMs.coerceIn(320L, 650L))
+                        Thread.sleep(playbackMs.coerceIn(320L, 750L))
                     }
                 }
             } catch (_: Exception) {
@@ -1863,16 +1943,6 @@ class MainActivity : FlutterActivity() {
     ) {
         var player: MediaPlayer? = null
         try {
-            val sfxDir = File(cacheDir, "chemnote_sfx")
-            if (!sfxDir.exists()) {
-                sfxDir.mkdirs()
-            }
-            val wavFile = File(sfxDir, variant.fileName)
-            if (!wavFile.exists() || wavFile.length() <= 44L) {
-                writePcmToWav(wavFile, pcm)
-            }
-            if (!wavFile.exists() || wavFile.length() <= 44L) return
-
             val mp = MediaPlayer()
             player = mp
             val attrs = AudioAttributes.Builder()
@@ -1880,8 +1950,37 @@ class MainActivity : FlutterActivity() {
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
             mp.setAudioAttributes(attrs)
-            mp.setDataSource(wavFile.absolutePath)
-            val clampedVol = volume.coerceIn(0.08f, 1.0f)
+
+            val resId = resolveRawFlipResId(variant.rawResName)
+            var configured = false
+            if (resId != 0) {
+                val afd = runCatching { resources.openRawResourceFd(resId) }.getOrNull()
+                if (afd != null) {
+                    try {
+                        mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                        configured = true
+                    } finally {
+                        runCatching { afd.close() }
+                    }
+                }
+            }
+            if (!configured) {
+                val sfxDir = File(cacheDir, "chemnote_sfx")
+                if (!sfxDir.exists()) {
+                    sfxDir.mkdirs()
+                }
+                val wavFile = File(sfxDir, variant.fileName)
+                if (!wavFile.exists() || wavFile.length() <= 44L) {
+                    writePcmToWav(wavFile, pcm)
+                }
+                if (!wavFile.exists() || wavFile.length() <= 44L) {
+                    runCatching { mp.release() }
+                    return
+                }
+                mp.setDataSource(wavFile.absolutePath)
+            }
+
+            val clampedVol = volume.coerceIn(0.02f, 1.0f)
             mp.setVolume(clampedVol, clampedVol)
             mp.setOnCompletionListener { completed ->
                 runCatching { completed.release() }

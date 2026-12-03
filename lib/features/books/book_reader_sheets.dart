@@ -13,14 +13,13 @@ const Color _kBookAccentSoftDark = Color(0x38C47A2C);
 const Color _kBookAccentSoftLight = Color(0x22C47A2C);
 
 /// Bottom sheet tùy chỉnh giao diện đọc sách:
-/// - 4 màu nền đọc (Trắng, Kem, Xám eInk, Tối) áp dụng tức thì.
-/// - Phông chữ, cỡ chữ (13..28pt), giãn dòng (1.2..2.2), lề ngang (20..96px).
-/// - Nút "Áp dụng bố cục chữ cho sách" cho sách EPUB/TXT/MD có chương reflowable.
+/// - 4 nền giấy đọc thật (Trắng, Kem, Giấy mịn, Kraft vàng nhạt) áp dụng tức thì.
+/// - Phông chữ, cỡ chữ (13..28pt), giãn dòng (1.2..2.2), lề ngang (20..96px) dàn trang ngay lập tức.
 Future<void> showBookAppearanceSheet({
   required BuildContext context,
   required AppState appState,
-  required bool hasReflowableChapters,
-  required Future<void> Function() onReformatEbook,
+  bool hasReflowableChapters = false,
+  Future<void> Function()? onReformatEbook,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -193,91 +192,86 @@ Future<void> showBookAppearanceSheet({
                     onChanged: appState.setBookHorizontalMargin,
                   ),
                   const SizedBox(height: 14),
-                  // Compact live preview card matching chosen paper/text/font/spacing
-                  Container(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: (horizontalMargin * 0.45)
-                          .clamp(12.0, 42.0)
-                          .toDouble(),
-                      vertical: 14,
-                    ),
-                    decoration: BoxDecoration(
-                      color: activeTheme.paperColor,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: borderColor),
-                    ),
-                    child: Text(
-                      'Mỗi trang sách mở ra một chân trời yên tĩnh — '
-                      'ghi chú ngay bên lề bằng M-Pencil 3 mà không gián đoạn mạch suy nghĩ.',
-                      style: TextStyle(
-                        color: activeTheme.textColor,
-                        fontFamily: activeFont == BookFontFamily.literary
-                            ? 'WatermarkCormorant'
-                            : null,
-                        fontSize: (fontSize * 0.85).clamp(12.0, 22.0).toDouble(),
-                        height: lineHeight,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  if (hasReflowableChapters) ...[
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: _kBookAccent,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () {
-                        Navigator.of(sheetCtx).pop();
-                        unawaited(onReformatEbook());
-                      },
-                      icon: const Icon(Icons.auto_fix_high_rounded, size: 19),
-                      label: const Text(
-                        'Áp dụng bố cục chữ cho sách',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '4 màu nền đọc áp dụng ngay tức thì. Nhấn nút trên để dàn lại trang EPUB/TXT/MD theo cỡ chữ, giãn dòng và lề mới (giữ nguyên nét viết tay).',
-                      style: TextStyle(fontSize: 11.5, color: muted, height: 1.4),
-                    ),
-                  ] else ...[
-                    Container(
-                      padding: const EdgeInsets.all(12),
+                  // Compact live preview card matching chosen paper/texture/text/font/spacing
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
                       decoration: BoxDecoration(
-                        color: cardBg,
-                        borderRadius: BorderRadius.circular(12),
+                        color: activeTheme.paperColor,
+                        borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: borderColor),
                       ),
-                      child: Row(
+                      child: Stack(
                         children: [
-                          const Icon(
-                            Icons.info_outline_rounded,
-                            size: 18,
-                            color: _kBookAccent,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
+                          if (activeTheme.paperTextureAsset != null)
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: Image.asset(
+                                  activeTheme.paperTextureAsset!,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                  errorBuilder: (_, __, ___) =>
+                                      const SizedBox.shrink(),
+                                ),
+                              ),
+                            ),
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: (horizontalMargin * 0.45)
+                                  .clamp(12.0, 42.0)
+                                  .toDouble(),
+                              vertical: 14,
+                            ),
                             child: Text(
-                              '4 màu nền đọc áp dụng ngay tức thì cho sách PDF. Cài đặt phông chữ, cỡ chữ và lề ngang sẽ tự động dùng khi nhập sách EPUB, TXT hoặc MD.',
+                              'Mỗi trang sách mở ra một chân trời yên tĩnh — '
+                              'đọc sâu trên bề mặt giấy dịu mắt và trích nhanh ý hay sang sổ ghi chú.',
                               style: TextStyle(
-                                fontSize: 12,
-                                color: muted,
-                                height: 1.38,
+                                color: activeTheme.textColor,
+                                fontFamily: activeFont == BookFontFamily.literary
+                                    ? 'WatermarkCormorant'
+                                    : null,
+                                fontSize: (fontSize * 0.85)
+                                    .clamp(12.0, 22.0)
+                                    .toDouble(),
+                                height: lineHeight,
                               ),
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ],
+                  ),
+                  const SizedBox(height: 14),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: cardBg,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: borderColor),
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.bolt_rounded,
+                          size: 18,
+                          color: _kBookAccent,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            hasReflowableChapters
+                                ? 'Thay đổi cỡ chữ, giãn dòng, lề và nền giấy áp dụng ngay lập tức!'
+                                : 'Thay đổi cỡ chữ, giãn dòng, lề và nền giấy áp dụng ngay lập tức! (Sách PDF áp dụng trực tiếp 4 bề mặt giấy lên trang đọc.)',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: muted,
+                              height: 1.38,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               );
             },
@@ -301,6 +295,9 @@ Future<void> showBookTocAndToolsSheet({
   required Future<void> Function(String excerpt, String? targetNotebookId)
       onCreateNoteFromExcerpt,
   int initialTabIndex = 0,
+  List<BookTocEntry>? overrideToc,
+  String? overrideCurrentPageText,
+  int? overrideTotalPages,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -316,6 +313,9 @@ Future<void> showBookTocAndToolsSheet({
         onJumpToPage: onJumpToPage,
         onCreateNoteFromExcerpt: onCreateNoteFromExcerpt,
         initialTabIndex: initialTabIndex,
+        overrideToc: overrideToc,
+        overrideCurrentPageText: overrideCurrentPageText,
+        overrideTotalPages: overrideTotalPages,
       );
     },
   );
@@ -330,6 +330,9 @@ class _BookTocAndToolsSheetBody extends StatefulWidget {
   final Future<void> Function(String excerpt, String? targetNotebookId)
       onCreateNoteFromExcerpt;
   final int initialTabIndex;
+  final List<BookTocEntry>? overrideToc;
+  final String? overrideCurrentPageText;
+  final int? overrideTotalPages;
 
   const _BookTocAndToolsSheetBody({
     required this.appState,
@@ -339,6 +342,9 @@ class _BookTocAndToolsSheetBody extends StatefulWidget {
     required this.onJumpToPage,
     required this.onCreateNoteFromExcerpt,
     required this.initialTabIndex,
+    this.overrideToc,
+    this.overrideCurrentPageText,
+    this.overrideTotalPages,
   });
 
   @override
@@ -356,13 +362,18 @@ class _BookTocAndToolsSheetBodyState extends State<_BookTocAndToolsSheetBody>
   int? _selectedParagraphIndex;
   bool _isCreatingNote = false;
 
-  int get _safePageIndex => widget.book.pages.isEmpty
-      ? 0
-      : widget.currentPageIndex
-          .clamp(0, widget.book.pages.length - 1)
-          .toInt();
+  int get _effectiveTotalPages => math.max(
+        1,
+        widget.overrideTotalPages ?? widget.book.pages.length,
+      );
+
+  int get _safePageIndex =>
+      widget.currentPageIndex.clamp(0, _effectiveTotalPages - 1).toInt();
 
   String get _currentPageText {
+    if (widget.overrideCurrentPageText != null) {
+      return widget.overrideCurrentPageText!.trim();
+    }
     final texts = widget.textContent?.pageTexts;
     if (texts == null || _safePageIndex < 0 || _safePageIndex >= texts.length) {
       return '';
@@ -497,7 +508,7 @@ class _BookTocAndToolsSheetBodyState extends State<_BookTocAndToolsSheetBody>
                         ),
                       ),
                       Text(
-                        'Trang ${_safePageIndex + 1} / ${math.max(1, widget.book.pages.length)}',
+                        'Trang ${_safePageIndex + 1} / $_effectiveTotalPages',
                         style: TextStyle(fontSize: 12, color: muted),
                       ),
                     ],
@@ -561,7 +572,8 @@ class _BookTocAndToolsSheetBodyState extends State<_BookTocAndToolsSheetBody>
     required Color cardBg,
     required Color borderColor,
   }) {
-    final toc = widget.textContent?.toc ?? const <BookTocEntry>[];
+    final toc =
+        widget.overrideToc ?? widget.textContent?.toc ?? const <BookTocEntry>[];
     final pageTexts = widget.textContent?.pageTexts ?? const <String>[];
     final bookmarkedIndices = <int>[
       for (int i = 0; i < widget.book.pages.length; i++)
@@ -1130,29 +1142,44 @@ class _ThemeSwatchCard extends StatelessWidget {
                     ]
                   : null,
             ),
-            child: Stack(
-              children: [
-                Center(
-                  child: Text(
-                    'Aa',
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w700,
-                      color: theme.textColor,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10.5),
+              child: Stack(
+                children: [
+                  if (theme.paperTextureAsset != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: Image.asset(
+                          theme.paperTextureAsset!,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, __, ___) =>
+                              const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                  Center(
+                    child: Text(
+                      'Aa',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: theme.textColor,
+                      ),
                     ),
                   ),
-                ),
-                if (selected)
-                  const Positioned(
-                    right: 5,
-                    top: 5,
-                    child: Icon(
-                      Icons.check_circle_rounded,
-                      size: 15,
-                      color: _kBookAccent,
+                  if (selected)
+                    const Positioned(
+                      right: 5,
+                      top: 5,
+                      child: Icon(
+                        Icons.check_circle_rounded,
+                        size: 15,
+                        color: _kBookAccent,
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
           const SizedBox(height: 5),

@@ -9,8 +9,11 @@ import 'package:chemnote/core/models/notebook.dart';
 import 'package:chemnote/core/providers/app_state.dart';
 import 'package:chemnote/core/storage/local_storage_service.dart';
 import 'package:chemnote/features/books/book_cover_card.dart';
+import 'package:chemnote/features/books/book_edge_scrubber.dart';
 import 'package:chemnote/features/books/book_models.dart';
 import 'package:chemnote/features/books/book_page_flip_view.dart';
+import 'package:chemnote/features/books/book_paginator.dart';
+import 'package:chemnote/features/books/book_reader_screen.dart';
 import 'package:chemnote/features/books/book_reader_sheets.dart';
 import 'package:chemnote/features/books/book_world_screen.dart';
 import 'package:chemnote/features/books/ebook_import_service.dart';
@@ -448,6 +451,7 @@ void main() {
       expect(find.text('Lật trang'), findsOneWidget);
       expect(find.text('Lướt trang'), findsOneWidget);
       expect(find.text('Âm thanh lật sách chân thật'), findsOneWidget);
+      expect(find.text('Âm lượng lật giấy'), findsOneWidget);
 
       // Existing settings preserved intact
       expect(find.text('Thư mục xuất PDF mặc định'), findsOneWidget);
@@ -713,23 +717,45 @@ void main() {
   });
 
   group('Phase 2: 4 Reading Themes, Fonts, EPUB/TXT/MD Parsers & Sidecar Isolation', () {
-    test('BookReadingTheme (4 themes) and BookFontFamily storage & visual mappings', () {
+    test('BookReadingTheme (4 paper themes + legacy migration) and BookFontFamily mappings', () {
       expect(BookReadingTheme.values.length, 4);
       expect(BookReadingTheme.white.labelVi, 'Trắng');
       expect(BookReadingTheme.cream.labelVi, 'Kem');
-      expect(BookReadingTheme.eInkGray.labelVi, 'Xám eInk');
-      expect(BookReadingTheme.dark.labelVi, 'Tối');
+      expect(BookReadingTheme.mattePaper.labelVi, 'Giấy mịn');
+      expect(BookReadingTheme.kraftYellow.labelVi, 'Kraft vàng nhạt');
+
+      expect(BookReadingTheme.white.paperTextureAsset, isNull);
+      expect(BookReadingTheme.cream.paperTextureAsset, isNull);
+      expect(
+        BookReadingTheme.mattePaper.paperTextureAsset,
+        'assets/textures/paper_matte.jpg',
+      );
+      expect(
+        BookReadingTheme.kraftYellow.paperTextureAsset,
+        'assets/textures/paper_kraft.jpg',
+      );
+      expect(BookReadingTheme.mattePaper.pdfTextureOverlayOpacity, greaterThan(0));
+      expect(BookReadingTheme.kraftYellow.pdfTextureOverlayOpacity, greaterThan(0));
 
       expect(BookReadingTheme.white.pdfTintColor, isNull);
       expect(BookReadingTheme.cream.pdfTintColor, isNotNull);
-      expect(BookReadingTheme.eInkGray.pdfTintColor, isNotNull);
-      expect(BookReadingTheme.dark.pdfTintColor, isNotNull);
+      expect(BookReadingTheme.mattePaper.pdfTintColor, isNotNull);
+      expect(BookReadingTheme.kraftYellow.pdfTintColor, isNotNull);
 
       for (final theme in BookReadingTheme.values) {
         expect(BookReadingThemeX.fromStorage(theme.storageValue), theme);
         expect(theme.cssBackgroundHex, startsWith('#'));
         expect(theme.cssTextHex, startsWith('#'));
       }
+      // Legacy v3.9 storage compatibility
+      expect(
+        BookReadingThemeX.fromStorage('eInkGray'),
+        BookReadingTheme.mattePaper,
+      );
+      expect(
+        BookReadingThemeX.fromStorage('dark'),
+        BookReadingTheme.kraftYellow,
+      );
       expect(BookReadingThemeX.fromStorage('unknown'), BookReadingTheme.cream);
       expect(BookReadingThemeX.fromStorage(null), BookReadingTheme.cream);
 
@@ -866,14 +892,14 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
 
       final styledHtml = EbookImportService.buildStyledBookHtml(
         chapters: txtChapters,
-        theme: BookReadingTheme.eInkGray,
+        theme: BookReadingTheme.mattePaper,
         fontFamily: BookFontFamily.literary,
         fontSize: 20.0,
         lineHeight: 1.8,
         horizontalMargin: 60.0,
       );
-      expect(styledHtml, contains(BookReadingTheme.eInkGray.cssBackgroundHex));
-      expect(styledHtml, contains(BookReadingTheme.eInkGray.cssTextHex));
+      expect(styledHtml, contains(BookReadingTheme.mattePaper.cssBackgroundHex));
+      expect(styledHtml, contains(BookReadingTheme.mattePaper.cssTextHex));
       expect(styledHtml, contains(BookFontFamily.literary.cssFontFamily));
       expect(styledHtml, contains('20.0pt'));
       expect(styledHtml, contains('1.80'));
@@ -1124,7 +1150,7 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         expect(loadedSidecar.pageTexts[0], contains('Walden'));
 
         // Typography & theme prefs persist in pen_prefs.json
-        appState.setBookReadingTheme(BookReadingTheme.eInkGray);
+        appState.setBookReadingTheme(BookReadingTheme.kraftYellow);
         appState.setBookFontFamily(BookFontFamily.sans);
         appState.setBookFontSize(22.0);
         appState.setBookLineHeight(1.85);
@@ -1136,7 +1162,7 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         );
         try {
           await reloaded.loadAll();
-          expect(reloaded.bookReadingTheme, BookReadingTheme.eInkGray);
+          expect(reloaded.bookReadingTheme, BookReadingTheme.kraftYellow);
           expect(reloaded.bookFontFamily, BookFontFamily.sans);
           expect(reloaded.bookFontSize, closeTo(22.0, 1e-6));
           expect(reloaded.bookLineHeight, closeTo(1.85, 1e-6));
@@ -1188,7 +1214,7 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
   });
 
   group('Phase 2: Book Reader Sheets & Google Drive Book Sync', () {
-    testWidgets('showBookAppearanceSheet updates 4 themes & triggers reformat; showBookTocAndToolsSheet jumps & creates note', (tester) async {
+    testWidgets('showBookAppearanceSheet updates 4 paper themes & instant reflow notice; showBookTocAndToolsSheet jumps & creates note', (tester) async {
       tester.view.physicalSize = const Size(760, 1400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() {
@@ -1241,7 +1267,6 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         ],
       );
 
-      bool reformattedCalled = false;
       int? jumpedPage;
       String? capturedExcerpt;
 
@@ -1256,7 +1281,6 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
                       context: ctx,
                       appState: appState,
                       hasReflowableChapters: true,
-                      onReformatEbook: () async => reformattedCalled = true,
                     ),
                     child: const Text('Open Appearance'),
                   ),
@@ -1297,34 +1321,43 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         ),
       );
 
-      // 1. Appearance sheet: 4 themes + reformat button
+      // 1. Appearance sheet: 4 real paper themes + instant-apply notice (no reformat button)
       await tester.tap(find.text('Open Appearance'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(find.text('Trắng'), findsOneWidget);
       expect(find.text('Kem'), findsOneWidget);
-      expect(find.text('Xám eInk'), findsOneWidget);
-      expect(find.text('Tối'), findsOneWidget);
+      expect(find.text('Giấy mịn'), findsOneWidget);
+      expect(find.text('Kraft vàng nhạt'), findsOneWidget);
 
-      await tester.tap(find.text('Xám eInk'));
+      await tester.tap(find.text('Giấy mịn'));
       await tester.pump();
-      expect(appState.bookReadingTheme, BookReadingTheme.eInkGray);
+      expect(appState.bookReadingTheme, BookReadingTheme.mattePaper);
+
+      await tester.tap(find.text('Kraft vàng nhạt'));
+      await tester.pump();
+      expect(appState.bookReadingTheme, BookReadingTheme.kraftYellow);
 
       final appearanceScrollable = find
           .byWidgetPredicate(
             (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
           )
           .last;
-      final applyBtn = find.text('Áp dụng bố cục chữ cho sách');
+      final instantNotice = find.text(
+        'Thay đổi cỡ chữ, giãn dòng, lề và nền giấy áp dụng ngay lập tức!',
+      );
       await tester.scrollUntilVisible(
-        applyBtn,
+        instantNotice,
         120.0,
         scrollable: appearanceScrollable,
       );
       await tester.pumpAndSettle();
-      await tester.tap(applyBtn);
+      expect(instantNotice, findsOneWidget);
+      expect(find.text('Áp dụng bố cục chữ cho sách'), findsNothing);
+
+      // Close appearance sheet before opening TOC
+      await tester.tap(find.byTooltip('Đóng'));
       await tester.pumpAndSettle();
-      expect(reformattedCalled, isTrue);
 
       // 2. TOC tab: renders chapters & jumps on tap
       await tester.tap(find.text('Open TOC'));
@@ -1471,6 +1504,295 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
           await tempDir.delete(recursive: true);
         }
       }
+    });
+  });
+
+  group('v3.10.0: BookPaginator, BookEdgeScrubber & BookReaderScreen', () {
+    test('BookPaginator.paginate reflows chapters, builds TOC, and preserves char anchor on font resize', () {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      final ch1Text = [
+        List.filled(
+          16,
+          'Phản ứng hóa học xảy ra nhanh hơn khi chất xúc tác làm giảm năng lượng hoạt hóa.',
+        ).join(' '),
+        List.filled(
+          14,
+          'Tốc độ phản ứng phụ thuộc vào nồng độ, nhiệt độ, áp suất và diện tích bề mặt tiếp xúc.',
+        ).join(' '),
+      ].join('\n\n');
+
+      final ch2Text = [
+        List.filled(
+          16,
+          'Cân bằng hóa học là trạng thái động khi tốc độ phản ứng thuận bằng tốc độ phản ứng nghịch.',
+        ).join(' '),
+        List.filled(
+          12,
+          'Theo nguyên lý Le Chatelier, hệ cân bằng sẽ chuyển dịch để chống lại tác động bên ngoài.',
+        ).join(' '),
+      ].join('\n\n');
+
+      final chapters = <BookChapterData>[
+        BookChapterData(
+          title: 'Chương 1: Động hóa học',
+          htmlBody: '<p>$ch1Text</p>',
+          plainText: ch1Text,
+        ),
+        BookChapterData(
+          title: 'Chương 2: Cân bằng hóa học',
+          htmlBody: '<p>$ch2Text</p>',
+          plainText: ch2Text,
+        ),
+      ];
+
+      final res16 = BookPaginator.paginate(
+        chapters: chapters,
+        contentAreaSize: const Size(320, 420),
+        bodyStyle: const TextStyle(fontSize: 16, height: 1.5),
+        headingStyle: const TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w700,
+          height: 1.3,
+        ),
+      );
+
+      expect(res16.pages.length, greaterThan(2));
+      expect(res16.toc.length, 2);
+      expect(res16.toc[0].title, 'Chương 1: Động hóa học');
+      expect(res16.toc[0].pageIndex, 0);
+      expect(res16.toc[1].title, 'Chương 2: Cân bằng hóa học');
+      expect(res16.toc[1].pageIndex, greaterThan(0));
+      expect(res16.pages[res16.toc[1].pageIndex].isChapterStart, isTrue);
+
+      final anchor = res16.pages[1].globalCharStart + 12;
+
+      final res24 = BookPaginator.paginate(
+        chapters: chapters,
+        contentAreaSize: const Size(320, 420),
+        bodyStyle: const TextStyle(fontSize: 24, height: 1.65),
+        headingStyle: const TextStyle(
+          fontSize: 30,
+          fontWeight: FontWeight.w700,
+          height: 1.3,
+        ),
+      );
+
+      expect(res24.pages.length, greaterThan(res16.pages.length));
+      final mappedIdx = res24.pageIndexForCharOffset(anchor);
+      expect(mappedIdx, inInclusiveRange(0, res24.pages.length - 1));
+      expect(res24.pages[mappedIdx].globalCharStart, lessThanOrEqualTo(anchor));
+      expect(res24.pages[mappedIdx].globalCharEnd, greaterThanOrEqualTo(anchor));
+
+      // Empty chapters produce a safe 1-page fallback
+      final emptyRes = BookPaginator.paginate(
+        chapters: const <BookChapterData>[],
+        contentAreaSize: const Size(320, 420),
+        bodyStyle: const TextStyle(fontSize: 16, height: 1.5),
+        headingStyle: const TextStyle(fontSize: 22, height: 1.3),
+      );
+      expect(emptyRes.pages.length, 1);
+      expect(emptyRes.toc, isEmpty);
+      expect(emptyRes.pageIndexForCharOffset(42), 0);
+    });
+
+    testWidgets('BookEdgeScrubber starts collapsed, expands on tap, scrubs pages on drag, and auto-collapses', (tester) async {
+      tester.view.physicalSize = const Size(540, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final scrubbedPages = <int>[];
+      int currentPage = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setModalState) => Stack(
+                children: [
+                  const Positioned.fill(
+                    child: ColoredBox(color: Color(0xFFF6F1E6)),
+                  ),
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    bottom: 0,
+                    child: BookEdgeScrubber(
+                      currentPageIndex: currentPage,
+                      totalPages: 10,
+                      onScrubToPage: (idx) {
+                        scrubbedPages.add(idx);
+                        setModalState(() => currentPage = idx);
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      // Collapsed by default so reading area stays unobstructed
+      expect(find.text('Trang 1 / 10'), findsNothing);
+
+      // Tap expands into pill showing current page / total pages
+      await tester.tap(find.byType(BookEdgeScrubber));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(find.text('Trang 1 / 10'), findsOneWidget);
+
+      // Vertical drag scrubs smoothly to later pages
+      await tester.drag(find.byType(BookEdgeScrubber), const Offset(0, 260));
+      await tester.pump();
+      expect(scrubbedPages, isNotEmpty);
+      expect(scrubbedPages.last, greaterThan(0));
+
+      // Auto-collapses cleanly after autoCollapseDelay (1800ms) with no pending timers
+      await tester.pump(const Duration(milliseconds: 1900));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Trang '), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('BookReaderScreen renders reflowable book without drawing tools, exposes volume & 4 paper themes in drawer, and reflows live', (tester) async {
+      tester.view.physicalSize = const Size(760, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_reader_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      addTearDown(() {
+        appState.dispose();
+        try {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      });
+
+      late Notebook book;
+      await tester.runAsync(() async {
+        final now = DateTime.utc(2026, 12, 1, 9, 0);
+        book = await appState.createBook(
+          title: 'Hóa Học Đại Cương',
+          author: 'Atkins',
+          pages: [_makePage('br-0', 0, now)],
+          useFirstPageAsCover: false,
+        );
+
+        final ch1Body = List.filled(
+          14,
+          'Nguyên lý thứ nhất của nhiệt động học phát biểu về sự bảo toàn năng lượng trong các quá trình hóa học.',
+        ).join(' ');
+        final ch2Body = List.filled(
+          14,
+          'Entropy đo mức độ hỗn loạn của hệ và luôn tăng trong các quá trình tự diễn biến cô lập.',
+        ).join(' ');
+
+        await appState.saveBookTextContent(
+          BookTextContent(
+            bookId: book.id,
+            sourceFormat: 'epub',
+            toc: const [
+              BookTocEntry(
+                title: 'Chương 1: Nhiệt động học',
+                pageIndex: 0,
+                level: 0,
+              ),
+              BookTocEntry(
+                title: 'Chương 2: Entropy',
+                pageIndex: 1,
+                level: 0,
+              ),
+            ],
+            pageTexts: [ch1Body, ch2Body],
+            chapters: [
+              BookChapterData(
+                title: 'Chương 1: Nhiệt động học',
+                htmlBody: '<p>$ch1Body</p>',
+                plainText: ch1Body,
+              ),
+              BookChapterData(
+                title: 'Chương 2: Entropy',
+                htmlBody: '<p>$ch2Body</p>',
+                plainText: ch2Body,
+              ),
+            ],
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: appState,
+          child: MaterialApp(
+            home: BookReaderScreen(bookId: book.id),
+          ),
+        ),
+      );
+
+      // Let async dart:io loadBookTextContent complete cleanly
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      });
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Displays title & live-paginated chapter text
+      expect(find.text('Hóa Học Đại Cương'), findsOneWidget);
+      expect(
+        find.textContaining('Chương 1: Nhiệt động học'),
+        findsAtLeastNWidgets(1),
+      );
+
+      // Pure reading experience: ZERO drawing/note-taking tools on screen
+      expect(find.byIcon(Icons.edit_outlined), findsNothing);
+      expect(find.byIcon(Icons.border_color_outlined), findsNothing);
+      expect(find.byIcon(Icons.auto_fix_normal_outlined), findsNothing);
+      expect(find.byIcon(Icons.flare_rounded), findsNothing);
+      expect(find.byIcon(Icons.palette_outlined), findsNothing);
+      expect(find.byIcon(Icons.biotech_outlined), findsNothing);
+      expect(find.byIcon(Icons.calculate_outlined), findsNothing);
+
+      // Open 3-dot settings drawer and verify flip volume slider + 4 paper themes
+      await tester.tap(find.byTooltip('Cài đặt đọc sách'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Âm thanh lật sách chân thật'), findsOneWidget);
+      expect(find.text('Âm lượng lật giấy'), findsOneWidget);
+      expect(find.text('Trắng'), findsOneWidget);
+      expect(find.text('Kem'), findsOneWidget);
+      expect(find.text('Giấy mịn'), findsOneWidget);
+      expect(find.text('Kraft vàng nhạt'), findsOneWidget);
+
+      await tester.tap(find.text('Giấy mịn'));
+      await tester.pumpAndSettle();
+      expect(appState.bookReadingTheme, BookReadingTheme.mattePaper);
+
+      await tester.tap(find.text('Kraft vàng nhạt'));
+      await tester.pumpAndSettle();
+      expect(appState.bookReadingTheme, BookReadingTheme.kraftYellow);
+
+      // Instant reflow when font size changes (no PDF reconversion needed)
+      appState.setBookFontSize(24.0);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(appState.bookFontSize, closeTo(24.0, 0.01));
+
+      // Unmount widget tree cleanly before synchronous addTearDown cleanup
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

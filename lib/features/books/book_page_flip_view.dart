@@ -18,6 +18,7 @@ class BookPageFlipView extends StatefulWidget {
   final bool canSwipeFlip;
   final bool allowTapEdgeFlip;
   final bool isDarkBackdrop;
+  final bool fillViewport;
   final Color? customBackdropColor;
   final Color? pageReadingTintColor;
   final ValueChanged<int> onPageChanged;
@@ -34,6 +35,7 @@ class BookPageFlipView extends StatefulWidget {
     required this.canSwipeFlip,
     required this.allowTapEdgeFlip,
     required this.isDarkBackdrop,
+    this.fillViewport = false,
     this.customBackdropColor,
     this.pageReadingTintColor,
     required this.onPageChanged,
@@ -117,7 +119,7 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
 
     if (widget.pageCount != oldWidget.pageCount) {
       _activePageIndex = _clampedPageIndex(widget.currentPageIndex);
-      _lastReportedPageIndex = _clampedPageIndex(_lastReportedPageIndex);
+      _lastReportedPageIndex = _activePageIndex;
       _evictDistantZoomControllers(_activePageIndex);
       _syncZoomStateForPage(_activePageIndex);
     } else if (widget.currentPageIndex != oldWidget.currentPageIndex) {
@@ -579,10 +581,6 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     double viewportWidth,
     double viewportHeight,
   ) {
-    final Size rawSize = widget.pageSizeForIndex(index);
-    final double safePageW = rawSize.width > 1.0 ? rawSize.width : 595.0;
-    final double safePageH = rawSize.height > 1.0 ? rawSize.height : 842.0;
-
     final int pagesBefore = index;
     final int pagesAfter =
         (widget.pageCount - 1 - index).clamp(0, widget.pageCount).toInt();
@@ -592,41 +590,61 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
         _stackWidthForPages(pagesAfter, widget.pageCount);
 
     final bool isPortrait = viewportHeight >= viewportWidth;
-    final double padX = isPortrait ? 10.0 : 18.0;
-    final double padY = isPortrait ? 8.0 : 12.0;
+    final double padX = widget.fillViewport
+        ? (isPortrait ? 8.0 : 16.0)
+        : (isPortrait ? 10.0 : 18.0);
+    final double padY = widget.fillViewport
+        ? (isPortrait ? 6.0 : 10.0)
+        : (isPortrait ? 8.0 : 12.0);
 
     final double availW = math.max(
       40.0,
       viewportWidth - padX * 2.0 - leftStackW - rightStackW,
     );
     final double availH = math.max(40.0, viewportHeight - padY * 2.0);
-    final double fitScale = math
-        .min(availW / safePageW, availH / safePageH)
-        .clamp(0.05, 4.0)
-        .toDouble();
-    final double fittedW = safePageW * fitScale;
-    final double fittedH = safePageH * fitScale;
+
+    final double fittedW;
+    final double fittedH;
+    final Widget fittedPage;
+    if (widget.fillViewport) {
+      fittedW = availW;
+      fittedH = availH;
+      fittedPage = SizedBox(
+        width: fittedW,
+        height: fittedH,
+        child: widget.pageBuilder(context, index),
+      );
+    } else {
+      final Size rawSize = widget.pageSizeForIndex(index);
+      final double safePageW = rawSize.width > 1.0 ? rawSize.width : 595.0;
+      final double safePageH = rawSize.height > 1.0 ? rawSize.height : 842.0;
+      final double fitScale = math
+          .min(availW / safePageW, availH / safePageH)
+          .clamp(0.05, 4.0)
+          .toDouble();
+      fittedW = safePageW * fitScale;
+      fittedH = safePageH * fitScale;
+      fittedPage = SizedBox(
+        width: fittedW,
+        height: fittedH,
+        child: FittedBox(
+          fit: BoxFit.contain,
+          alignment: Alignment.center,
+          child: SizedBox(
+            width: safePageW,
+            height: safePageH,
+            child: widget.pageBuilder(context, index),
+          ),
+        ),
+      );
+    }
     final double stackHeight = math.max(12.0, fittedH - 6.0);
 
     final bool isDarkChrome = _effectiveDarkChrome;
 
     // Built once per itemBuilder pass and forwarded as the static `child` of
-    // ValueListenableBuilder & AnimatedBuilder so the 3-layer ink canvas never
+    // ValueListenableBuilder & AnimatedBuilder so the page content never
     // rebuilds during 144Hz flip animations.
-    final Widget fittedPage = SizedBox(
-      width: fittedW,
-      height: fittedH,
-      child: FittedBox(
-        fit: BoxFit.contain,
-        alignment: Alignment.center,
-        child: SizedBox(
-          width: safePageW,
-          height: safePageH,
-          child: widget.pageBuilder(context, index),
-        ),
-      ),
-    );
-
     final Color? readingTint = widget.pageReadingTintColor;
     final Widget pageCanvas = RepaintBoundary(
       child: readingTint == null

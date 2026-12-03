@@ -3070,6 +3070,50 @@ class EditorSettingsDrawer extends StatelessWidget {
                 value: appState.bookFlipSoundEnabled,
                 onChanged: appState.setBookFlipSoundEnabled,
               ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 2, 4, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Âm lượng lật giấy',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${(appState.bookFlipSoundVolume.clamp(0.0, 1.0).toDouble() * 100).round()}%',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: EditorColors.activeBlue,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: appState.bookFlipSoundVolume
+                          .clamp(0.0, 1.0)
+                          .toDouble(),
+                      min: 0.0,
+                      max: 1.0,
+                      divisions: 20,
+                      activeColor: EditorColors.activeBlue,
+                      onChanged: appState.bookFlipSoundEnabled
+                          ? appState.setBookFlipSoundVolume
+                          : null,
+                    ),
+                  ],
+                ),
+              ),
               if (onOpenBookAppearance != null)
                 _drawerTile(
                   icon: Icons.text_fields_rounded,

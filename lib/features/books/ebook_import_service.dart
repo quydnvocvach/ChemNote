@@ -5,10 +5,9 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
-import 'package:pdf/pdf.dart';
-import 'package:printing/printing.dart';
 import 'package:uuid/uuid.dart';
 
+import '../../core/models/drawing_elements.dart';
 import '../../core/models/note_page.dart';
 import '../../core/models/notebook.dart';
 import '../../core/services/hardware_service.dart';
@@ -32,23 +31,17 @@ class EbookImportResult {
   });
 }
 
-/// Dịch vụ nhập và dàn trang lại sách điện tử `.epub`, `.txt`, `.md` thuần Dart + `Printing.convertHtml`
-/// mà không cần thêm phụ thuộc ngoài. Kết xuất trang khóa cố định ở `pdfBackgroundPath` kèm mục lục (TOC)
-/// và văn bản sạch theo trang cho giọng đọc TTS & trích chú.
+/// Dịch vụ nhập nhanh tức thì sách điện tử `.epub`, `.mobi`, `.prc`, `.txt`, `.md` thuần Dart
+/// (không chuyển đổi PDF, hoàn tất < 0.5s), lưu chương + Mục lục (TOC) vào sidecar `BookTextContent`
+/// để `BookPaginator` dàn trang trực tiếp theo cỡ chữ, giãn dòng, lề và 4 nền giấy đọc.
 class EbookImportService {
   EbookImportService({
     Uuid? uuid,
     Directory? overrideBaseDir,
     PdfImportService? pdfImportService,
-  })  : _uuid = uuid ?? const Uuid(),
-        _pdfImportService = pdfImportService ??
-            PdfImportService(
-              uuid: uuid,
-              overrideBaseDir: overrideBaseDir,
-            );
+  }) : _uuid = uuid ?? const Uuid();
 
   final Uuid _uuid;
-  final PdfImportService _pdfImportService;
 
   static const List<String> supportedExtensions = <String>[
     'epub',
@@ -57,14 +50,14 @@ class EbookImportService {
     'md',
   ];
 
-  /// Mở trình chọn tệp cho `.epub`, `.mobi`, `.txt`, `.md` và chuyển thành trang đọc + sidecar TOC/TTS.
+  /// Mở trình chọn tệp cho `.epub`, `.mobi`, `.txt`, `.md` và nhập tức thì vào `BookTextContent`.
   /// Trả về `null` nếu người dùng hủy chọn tệp.
   Future<EbookImportResult?> pickAndImportEbook({
-    required BookReadingTheme theme,
-    required BookFontFamily fontFamily,
-    required double fontSize,
-    required double lineHeight,
-    required double horizontalMargin,
+    BookReadingTheme theme = BookReadingTheme.cream,
+    BookFontFamily fontFamily = BookFontFamily.serif,
+    double fontSize = 18.0,
+    double lineHeight = 1.65,
+    double horizontalMargin = 48.0,
     String? initialDirectory,
     PdfImportProgressCallback? onProgress,
   }) async {
@@ -127,16 +120,17 @@ class EbookImportService {
     );
   }
 
-  /// Nhập trực tiếp từ dữ liệu byte của tệp `.epub`, `.txt`, hoặc `.md`.
+  /// Nhập tức thì trực tiếp từ dữ liệu byte của tệp `.epub`, `.mobi`, `.prc`, `.txt`, hoặc `.md`
+  /// mà không cần kết xuất PDF (dàn trang trực tiếp qua `BookPaginator` trong `BookReaderScreen`).
   Future<EbookImportResult> importEbookBytes(
     Uint8List bytes, {
     required String fileName,
     required String bookId,
-    required BookReadingTheme theme,
-    required BookFontFamily fontFamily,
-    required double fontSize,
-    required double lineHeight,
-    required double horizontalMargin,
+    BookReadingTheme theme = BookReadingTheme.cream,
+    BookFontFamily fontFamily = BookFontFamily.serif,
+    double fontSize = 18.0,
+    double lineHeight = 1.65,
+    double horizontalMargin = 48.0,
     PdfImportProgressCallback? onProgress,
   }) async {
     if (bytes.isEmpty) {
@@ -146,7 +140,7 @@ class EbookImportService {
     final fallbackTitle = _stripExtension(fileName);
     final format = _detectFormat(fileName);
 
-    onProgress?.call(0, null, 'Đang phân tích cấu trúc sách ($format)...');
+    onProgress?.call(0, null, 'Đang đọc nhanh cấu trúc sách ($format)...');
     await Future<void>.delayed(Duration.zero);
 
     String suggestedTitle = fallbackTitle;
@@ -185,191 +179,65 @@ class EbookImportService {
       );
     }
 
-    final rendered = await _renderChaptersToPages(
-      chapters: chapters,
+    final toc = <BookTocEntry>[
+      for (int i = 0; i < chapters.length; i++)
+        BookTocEntry(
+          title: chapters[i].title,
+          pageIndex: i,
+          level: chapters[i].level,
+        ),
+    ];
+    final pageTexts = <String>[
+      for (final ch in chapters) ch.plainText,
+    ];
+    final content = BookTextContent(
       bookId: bookId,
       sourceFormat: format,
-      fileName: fileName,
-      theme: theme,
-      fontFamily: fontFamily,
-      fontSize: fontSize,
-      lineHeight: lineHeight,
-      horizontalMargin: horizontalMargin,
-      onProgress: onProgress,
+      toc: toc,
+      pageTexts: pageTexts,
+      chapters: chapters,
+    );
+
+    final now = DateTime.now();
+    final placeholderPage = NotePage(
+      id: _uuid.v4(),
+      index: 0,
+      templateType: PaperTemplateType.blank,
+      paperColor: PaperColorType.cream,
+      isLandscape: false,
+      title: suggestedTitle,
+      updatedAt: now,
+    );
+
+    onProgress?.call(
+      chapters.length,
+      chapters.length,
+      'Đã nhập xong sách (${chapters.length} chương)',
     );
 
     return EbookImportResult(
       suggestedTitle: suggestedTitle,
       suggestedAuthor: suggestedAuthor,
       sourceFormat: format,
-      pages: rendered.pages,
-      content: rendered.content,
+      pages: <NotePage>[placeholderPage],
+      content: content,
     );
   }
 
-  /// Dàn trang lại sách EPUB/TXT/MD với nền đọc, font, cỡ chữ, giãn dòng và lề mới,
-  /// đồng thời bảo toàn nguyên vẹn nét viết tay (`strokes`), hộp văn bản (`textElements`),
-  /// giấy nhớ (`stickyNotes`), và dấu trang (`isBookmarked`) theo từng chỉ mục trang khớp.
+  /// Giữ tương thích ngược: từ v3.10.0 sách Ebook dàn trang tức thì trong `BookReaderScreen`
+  /// qua `BookPaginator` nên không cần kết xuất lại PDF.
   Future<({List<NotePage> pages, BookTextContent content})> reformatEbook({
     required Notebook existingBook,
     required BookTextContent existingContent,
-    required BookReadingTheme theme,
-    required BookFontFamily fontFamily,
-    required double fontSize,
-    required double lineHeight,
-    required double horizontalMargin,
+    BookReadingTheme theme = BookReadingTheme.cream,
+    BookFontFamily fontFamily = BookFontFamily.serif,
+    double fontSize = 18.0,
+    double lineHeight = 1.65,
+    double horizontalMargin = 48.0,
     PdfImportProgressCallback? onProgress,
   }) async {
-    if (existingContent.chapters.isEmpty) {
-      return (pages: existingBook.pages, content: existingContent);
-    }
-
-    final rendered = await _renderChaptersToPages(
-      chapters: existingContent.chapters,
-      bookId: existingBook.id,
-      sourceFormat: existingContent.sourceFormat,
-      fileName: '${existingBook.title}.${existingContent.sourceFormat}',
-      theme: theme,
-      fontFamily: fontFamily,
-      fontSize: fontSize,
-      lineHeight: lineHeight,
-      horizontalMargin: horizontalMargin,
-      onProgress: onProgress,
-    );
-
-    final mergedPages = <NotePage>[];
-    for (int i = 0; i < rendered.pages.length; i++) {
-      final freshPage = rendered.pages[i];
-      if (i < existingBook.pages.length) {
-        final oldPage = existingBook.pages[i];
-        mergedPages.add(
-          freshPage.copyWith(
-            strokes: oldPage.strokes,
-            textElements: oldPage.textElements,
-            imageElements: oldPage.imageElements,
-            stencilElements: oldPage.stencilElements,
-            tapeElements: oldPage.tapeElements,
-            attachmentElements: oldPage.attachmentElements,
-            audioRecordings: oldPage.audioRecordings,
-            stickyNotes: oldPage.stickyNotes,
-            isBookmarked: oldPage.isBookmarked,
-          ),
-        );
-      } else {
-        mergedPages.add(freshPage);
-      }
-    }
-
-    return (pages: mergedPages, content: rendered.content);
-  }
-
-  Future<({List<NotePage> pages, BookTextContent content})>
-      _renderChaptersToPages({
-    required List<BookChapterData> chapters,
-    required String bookId,
-    required String sourceFormat,
-    required String fileName,
-    required BookReadingTheme theme,
-    required BookFontFamily fontFamily,
-    required double fontSize,
-    required double lineHeight,
-    required double horizontalMargin,
-    PdfImportProgressCallback? onProgress,
-  }) async {
-    onProgress?.call(0, null, 'Đang dàn trang sách theo bố cục chữ...');
-    await Future<void>.delayed(Duration.zero);
-
-    final html = buildStyledBookHtml(
-      chapters: chapters,
-      theme: theme,
-      fontFamily: fontFamily,
-      fontSize: fontSize,
-      lineHeight: lineHeight,
-      horizontalMargin: horizontalMargin,
-    );
-
-    final pageFormat = PdfPageFormat.a4.copyWith(
-      marginTop: 0,
-      marginBottom: 0,
-      marginLeft: 0,
-      marginRight: 0,
-    );
-
-    Uint8List pdfBytes;
-    try {
-      pdfBytes = await Printing.convertHtml(
-        html: html,
-        format: pageFormat,
-      );
-    } catch (e) {
-      throw PdfImportException('Không thể dựng bố cục sách sang trang đọc: $e');
-    }
-
-    if (pdfBytes.isEmpty) {
-      throw const PdfImportException(
-        'Dựng trang sách thất bại: dữ liệu PDF trống.',
-      );
-    }
-
-    PdfImportResult pdfResult;
-    if (!kIsWeb) {
-      File? tempPdfFile;
-      try {
-        tempPdfFile = File(
-          '${Directory.systemTemp.path}${Platform.pathSeparator}chemnote_ebook_${_uuid.v4()}.pdf',
-        );
-        await tempPdfFile.writeAsBytes(pdfBytes, flush: true);
-        pdfResult = await _pdfImportService.importPdfFile(
-          tempPdfFile,
-          fileNameOverride: fileName,
-          onProgress: onProgress,
-        );
-      } catch (_) {
-        pdfResult = await _pdfImportService.importPdfBytes(
-          pdfBytes,
-          fileName: fileName,
-          onProgress: onProgress,
-        );
-      } finally {
-        if (tempPdfFile != null) {
-          try {
-            if (await tempPdfFile.exists()) {
-              await tempPdfFile.delete();
-            }
-          } catch (_) {}
-        }
-      }
-    } else {
-      pdfResult = await _pdfImportService.importPdfBytes(
-        pdfBytes,
-        fileName: fileName,
-        onProgress: onProgress,
-      );
-    }
-
-    final mapped = _mapChaptersToPages(
-      chapters: chapters,
-      pageCount: pdfResult.pages.length,
-    );
-
-    final titledPages = <NotePage>[
-      for (int i = 0; i < pdfResult.pages.length; i++)
-        pdfResult.pages[i].copyWith(
-          index: i,
-          isLandscape: false,
-          title: mapped.pageTitles[i],
-        ),
-    ];
-
-    final content = BookTextContent(
-      bookId: bookId,
-      sourceFormat: sourceFormat,
-      toc: mapped.toc,
-      pageTexts: mapped.pageTexts,
-      chapters: chapters,
-    );
-
-    return (pages: titledPages, content: content);
+    onProgress?.call(1, 1, 'Đã cập nhật bố cục đọc tức thì');
+    return (pages: existingBook.pages, content: existingContent);
   }
 
   /// Giải nén và phân tích tệp `.epub` thuần Dart:
@@ -867,11 +735,8 @@ class EbookImportService {
     final bgHex = theme.cssBackgroundHex;
     final textHex = theme.cssTextHex;
     final cssFont = fontFamily.cssFontFamily;
-    final isDark = theme == BookReadingTheme.dark;
-    final subtleBorder =
-        isDark ? 'rgba(232,224,212,0.22)' : 'rgba(43,33,24,0.18)';
-    final codeBg =
-        isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.045)';
+    const subtleBorder = 'rgba(43,33,24,0.18)';
+    const codeBg = 'rgba(0,0,0,0.045)';
 
     final bodyBuf = StringBuffer();
     for (int i = 0; i < chapters.length; i++) {
@@ -998,129 +863,6 @@ class EbookImportService {
 $bodyBuf
 </body>
 </html>''';
-  }
-
-  static ({
-    List<BookTocEntry> toc,
-    List<String> pageTexts,
-    List<String> pageTitles,
-  }) _mapChaptersToPages({
-    required List<BookChapterData> chapters,
-    required int pageCount,
-  }) {
-    if (pageCount <= 0) {
-      return (toc: const [], pageTexts: const [], pageTitles: const []);
-    }
-
-    final toc = <BookTocEntry>[];
-    final pageTexts = List<String>.filled(pageCount, '');
-    final pageTitles = List<String>.generate(pageCount, (i) => 'Trang ${i + 1}');
-
-    if (chapters.isEmpty) {
-      return (toc: toc, pageTexts: pageTexts, pageTitles: pageTitles);
-    }
-
-    // Phân bổ tỷ lệ số trang tương ứng với độ dài văn bản của mỗi chương
-    final weights = chapters
-        .map((c) => c.plainText.length.clamp(220, 500000).toInt())
-        .toList();
-    final totalWeight = weights.fold<int>(0, (sum, w) => sum + w);
-
-    final startPages = List<int>.filled(chapters.length, 0);
-    int cumulative = 0;
-    for (int i = 0; i < chapters.length; i++) {
-      if (i == 0) {
-        startPages[i] = 0;
-      } else {
-        int rawStart =
-            ((cumulative / totalWeight) * pageCount).round().clamp(0, pageCount - 1).toInt();
-        if (pageCount >= chapters.length) {
-          final minStart = startPages[i - 1] + 1;
-          final maxStart = pageCount - (chapters.length - i);
-          rawStart = rawStart.clamp(minStart, maxStart).toInt();
-        } else {
-          rawStart = rawStart.clamp(startPages[i - 1], pageCount - 1).toInt();
-        }
-        startPages[i] = rawStart;
-      }
-      cumulative += weights[i];
-      toc.add(
-        BookTocEntry(
-          title: chapters[i].title,
-          pageIndex: startPages[i],
-          level: chapters[i].level,
-        ),
-      );
-    }
-
-    for (int i = 0; i < chapters.length; i++) {
-      final start = startPages[i];
-      final int endExclusive = (i + 1 < chapters.length)
-          ? (startPages[i + 1] > start ? startPages[i + 1] : start + 1)
-          : pageCount;
-      final clampedEnd = endExclusive.clamp(start + 1, pageCount).toInt();
-      final span = clampedEnd - start;
-      final chunks = _splitTextIntoChunks(chapters[i].plainText, span);
-      for (int offset = 0; offset < span; offset++) {
-        final pageIdx = start + offset;
-        final chunk = offset < chunks.length ? chunks[offset] : '';
-        if (pageTexts[pageIdx].isEmpty) {
-          pageTexts[pageIdx] = chunk;
-        } else if (chunk.isNotEmpty) {
-          pageTexts[pageIdx] = '${pageTexts[pageIdx]}\n\n$chunk';
-        }
-        pageTitles[pageIdx] = chapters[i].title.trim().isNotEmpty
-            ? chapters[i].title.trim()
-            : 'Trang ${pageIdx + 1}';
-      }
-    }
-
-    return (toc: toc, pageTexts: pageTexts, pageTitles: pageTitles);
-  }
-
-  static List<String> _splitTextIntoChunks(String text, int chunkCount) {
-    final cleaned = text.trim();
-    if (chunkCount <= 1) return [cleaned];
-    if (cleaned.isEmpty) return List<String>.filled(chunkCount, '');
-
-    final result = <String>[];
-    int cursor = 0;
-    final totalLen = cleaned.length;
-    for (int i = 0; i < chunkCount; i++) {
-      if (cursor >= totalLen) {
-        result.add('');
-        continue;
-      }
-      if (i == chunkCount - 1) {
-        result.add(cleaned.substring(cursor).trim());
-        break;
-      }
-      final remainingChunks = chunkCount - i;
-      final targetLen = ((totalLen - cursor) / remainingChunks).round();
-      var cut = (cursor + targetLen).clamp(cursor + 1, totalLen).toInt();
-      if (cut < totalLen) {
-        final searchStart = (cut - 140).clamp(cursor + 1, cut).toInt();
-        final searchEnd = (cut + 140).clamp(cut, totalLen).toInt();
-        final window = cleaned.substring(searchStart, searchEnd);
-        final paraBreak = window.indexOf('\n\n');
-        if (paraBreak >= 0) {
-          cut = searchStart + paraBreak + 2;
-        } else {
-          final sentenceBreak = window.lastIndexOf(RegExp(r'[.!?…]\s'));
-          if (sentenceBreak >= 0) {
-            cut = searchStart + sentenceBreak + 2;
-          } else {
-            final spaceBreak = window.lastIndexOf(' ');
-            if (spaceBreak >= 0) {
-              cut = searchStart + spaceBreak + 1;
-            }
-          }
-        }
-      }
-      result.add(cleaned.substring(cursor, cut).trim());
-      cursor = cut;
-    }
-    return result;
   }
 
   static String _sanitizeEpubHtml(String rawHtml) {

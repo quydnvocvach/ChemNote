@@ -9,12 +9,12 @@ import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
 import '../../core/services/hardware_service.dart';
 import '../../core/theme/app_theme.dart';
-import '../canvas/note_editor_screen.dart';
 import '../pdf/pdf_import_progress_overlay.dart';
 import '../pdf/pdf_import_service.dart';
 import 'book_cover_card.dart';
 import 'book_flip_sound_service.dart';
 import 'book_models.dart';
+import 'book_reader_screen.dart';
 import 'ebook_import_service.dart';
 
 enum _BookSortMode {
@@ -202,12 +202,8 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
 
   Future<void> _openBook(Notebook book) async {
     final AppState appState = context.read<AppState>();
-    appState.openTab(book.id);
     final PageRoute<void> route = AppTheme.buildEditorRoute<void>(
-      (_) => NoteEditorScreen(
-        notebookId: book.id,
-        bookMode: true,
-      ),
+      (_) => BookReaderScreen(bookId: book.id),
     );
     Navigator.of(context).push(route);
 
@@ -303,7 +299,7 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Hỗ trợ PDF · EPUB · MOBI · TXT · MD · DOCX — khóa nền sắc nét để lật trang 144Hz và viết chú thích bằng M-Pencil 3.',
+                'Hỗ trợ PDF · EPUB · MOBI · TXT · MD · DOCX — đọc sách tĩnh lặng 144Hz, lật trang âm thanh thật & 4 nền giấy êm mắt.',
                 style: TextStyle(
                   color: palette.muted,
                   fontSize: 13,
@@ -317,7 +313,7 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
                 badge: 'Khuyên dùng',
                 title: 'Nhập sách PDF (Khuyên dùng)',
                 subtitle:
-                    'Giữ nguyên bìa trang đầu & bố cục sách, hỗ trợ đọc dọc và ghi chú trực tiếp.',
+                    'Giữ nguyên bìa trang đầu & bố cục sách, hỗ trợ đọc dọc và 4 nền giấy êm mắt.',
                 emphasized: true,
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -328,10 +324,10 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
               _ImportOptionTile(
                 palette: palette,
                 icon: Icons.auto_stories_rounded,
-                badge: 'Ebook',
+                badge: 'Mở tức thì',
                 title: 'Nhập Ebook (EPUB, MOBI, TXT, MD)',
                 subtitle:
-                    'Dàn trang theo 4 màu nền, cỡ chữ, mục lục (TOC) & nghe đọc giọng nói (TTS).',
+                    'Mở tức thì (< 1 giây), tự động dàn trang theo 4 nền giấy, cỡ chữ, mục lục (TOC) & nghe đọc TTS.',
                 emphasized: true,
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -379,16 +375,22 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
         },
       );
       progressBar.hide();
-      if (!mounted || res == null || res.pages.isEmpty) return;
+      if (!mounted ||
+          res == null ||
+          (res.pages.isEmpty && res.content.chapters.isEmpty)) {
+        return;
+      }
 
       final int colorValue = _bookCoverPalette[
           appState.activeBooks.length % _bookCoverPalette.length];
+      final bool hasPdfFirstPage = res.pages.isNotEmpty &&
+          (res.pages.first.pdfBackgroundPath ?? '').isNotEmpty;
       final Notebook createdBook = await appState.createBook(
         title: res.suggestedTitle,
         author: res.suggestedAuthor,
         pages: res.pages,
         coverColorValue: colorValue,
-        useFirstPageAsCover: true,
+        useFirstPageAsCover: hasPdfFirstPage,
       );
       await appState.saveBookTextContent(
         BookTextContent(
@@ -400,15 +402,12 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
         ),
       );
       if (!mounted) return;
-      _showWarmSnackBar(
-        'Đã thêm "${createdBook.title}" (${createdBook.pages.length} trang)',
-        actionLabel: 'Đọc ngay',
-        onAction: () {
-          if (mounted) {
-            unawaited(_openBook(createdBook));
-          }
-        },
-      );
+      final int chapterCount = res.content.chapters.length;
+      final String countLabel = chapterCount > 0
+          ? '$chapterCount chương'
+          : '${createdBook.pages.length} trang';
+      _showWarmSnackBar('Đã nhập "${createdBook.title}" ($countLabel)');
+      unawaited(_openBook(createdBook));
     } catch (e) {
       progressBar.hide();
       if (!mounted) return;

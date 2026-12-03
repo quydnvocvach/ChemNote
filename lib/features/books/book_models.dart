@@ -106,12 +106,12 @@ class BookProgressInfo {
   }
 }
 
-/// 4 chủ đề nền đọc sách chuyên biệt (Trắng, Kem, Xám eInk, Tối).
+/// 4 chủ đề giấy đọc sách chân thực (Trắng, Kem, Giấy mịn, Kraft vàng nhạt).
 enum BookReadingTheme {
   white,
   cream,
-  eInkGray,
-  dark,
+  mattePaper,
+  kraftYellow,
 }
 
 extension BookReadingThemeX on BookReadingTheme {
@@ -121,10 +121,10 @@ extension BookReadingThemeX on BookReadingTheme {
         return 'Trắng';
       case BookReadingTheme.cream:
         return 'Kem';
-      case BookReadingTheme.eInkGray:
-        return 'Xám eInk';
-      case BookReadingTheme.dark:
-        return 'Tối';
+      case BookReadingTheme.mattePaper:
+        return 'Giấy mịn';
+      case BookReadingTheme.kraftYellow:
+        return 'Kraft vàng nhạt';
     }
   }
 
@@ -134,10 +134,10 @@ extension BookReadingThemeX on BookReadingTheme {
         return 'white';
       case BookReadingTheme.cream:
         return 'cream';
-      case BookReadingTheme.eInkGray:
-        return 'eInkGray';
-      case BookReadingTheme.dark:
-        return 'dark';
+      case BookReadingTheme.mattePaper:
+        return 'mattePaper';
+      case BookReadingTheme.kraftYellow:
+        return 'kraftYellow';
     }
   }
 
@@ -149,12 +149,17 @@ extension BookReadingThemeX on BookReadingTheme {
           return BookReadingTheme.white;
         case 'cream':
           return BookReadingTheme.cream;
+        case 'mattepaper':
+        case 'matte_paper':
         case 'einkgray':
         case 'eink_gray':
         case 'eink':
-          return BookReadingTheme.eInkGray;
+          return BookReadingTheme.mattePaper;
+        case 'kraftyellow':
+        case 'kraft_yellow':
+        case 'kraft':
         case 'dark':
-          return BookReadingTheme.dark;
+          return BookReadingTheme.kraftYellow;
       }
     }
     return BookReadingTheme.cream;
@@ -165,37 +170,61 @@ extension BookReadingThemeX on BookReadingTheme {
       case BookReadingTheme.white:
         return const Color(0xFFFFFFFF);
       case BookReadingTheme.cream:
-        return const Color(0xFFF8F1E1);
-      case BookReadingTheme.eInkGray:
-        return const Color(0xFFE7E8E4);
-      case BookReadingTheme.dark:
-        return const Color(0xFF1A1816);
+        return const Color(0xFFF6ECD7);
+      case BookReadingTheme.mattePaper:
+        return const Color(0xFFE4E6E8);
+      case BookReadingTheme.kraftYellow:
+        return const Color(0xFFEEE0B8);
     }
   }
 
   Color get textColor {
     switch (this) {
       case BookReadingTheme.white:
-        return const Color(0xFF1E1E1E);
+        return const Color(0xFF1C1E21);
       case BookReadingTheme.cream:
-        return const Color(0xFF2B2118);
-      case BookReadingTheme.eInkGray:
-        return const Color(0xFF222423);
-      case BookReadingTheme.dark:
-        return const Color(0xFFE8E0D4);
+        return const Color(0xFF2B2016);
+      case BookReadingTheme.mattePaper:
+        return const Color(0xFF1F2225);
+      case BookReadingTheme.kraftYellow:
+        return const Color(0xFF2D2013);
     }
   }
 
   Color get backdropColor {
     switch (this) {
       case BookReadingTheme.white:
-        return const Color(0xFFE9E6DF);
+        return const Color(0xFFE8E6E1);
       case BookReadingTheme.cream:
-        return const Color(0xFFE5DAC6);
-      case BookReadingTheme.eInkGray:
-        return const Color(0xFFD5D7D2);
-      case BookReadingTheme.dark:
-        return const Color(0xFF12100E);
+        return const Color(0xFFE3D7BF);
+      case BookReadingTheme.mattePaper:
+        return const Color(0xFFD2D5D8);
+      case BookReadingTheme.kraftYellow:
+        return const Color(0xFFDCCEA6);
+    }
+  }
+
+  String? get paperTextureAsset {
+    switch (this) {
+      case BookReadingTheme.white:
+      case BookReadingTheme.cream:
+        return null;
+      case BookReadingTheme.mattePaper:
+        return 'assets/textures/paper_matte.jpg';
+      case BookReadingTheme.kraftYellow:
+        return 'assets/textures/paper_kraft.jpg';
+    }
+  }
+
+  double get pdfTextureOverlayOpacity {
+    switch (this) {
+      case BookReadingTheme.white:
+      case BookReadingTheme.cream:
+        return 0.0;
+      case BookReadingTheme.mattePaper:
+        return 0.34;
+      case BookReadingTheme.kraftYellow:
+        return 0.36;
     }
   }
 
@@ -204,11 +233,11 @@ extension BookReadingThemeX on BookReadingTheme {
       case BookReadingTheme.white:
         return null;
       case BookReadingTheme.cream:
-        return const Color(0x28E8C88A);
-      case BookReadingTheme.eInkGray:
-        return const Color(0x227D8480);
-      case BookReadingTheme.dark:
-        return const Color(0x36000000);
+        return const Color(0x2AE8C88A);
+      case BookReadingTheme.mattePaper:
+        return const Color(0x1C9EA3A8);
+      case BookReadingTheme.kraftYellow:
+        return const Color(0x30DFC47B);
     }
   }
 
@@ -217,24 +246,24 @@ extension BookReadingThemeX on BookReadingTheme {
       case BookReadingTheme.white:
         return '#FFFFFF';
       case BookReadingTheme.cream:
-        return '#F8F1E1';
-      case BookReadingTheme.eInkGray:
-        return '#E7E8E4';
-      case BookReadingTheme.dark:
-        return '#1A1816';
+        return '#F6ECD7';
+      case BookReadingTheme.mattePaper:
+        return '#E4E6E8';
+      case BookReadingTheme.kraftYellow:
+        return '#EEE0B8';
     }
   }
 
   String get cssTextHex {
     switch (this) {
       case BookReadingTheme.white:
-        return '#1E1E1E';
+        return '#1C1E21';
       case BookReadingTheme.cream:
-        return '#2B2118';
-      case BookReadingTheme.eInkGray:
-        return '#222423';
-      case BookReadingTheme.dark:
-        return '#E8E0D4';
+        return '#2B2016';
+      case BookReadingTheme.mattePaper:
+        return '#1F2225';
+      case BookReadingTheme.kraftYellow:
+        return '#2D2013';
     }
   }
 }
