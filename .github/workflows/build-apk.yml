@@ -160,26 +160,17 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.9.0 with APK
+      - name: Publish Release v3.9.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.9.0
-          name: ChemNote Pro v3.9.0 (Thế giới Sách 144Hz, lật trang 3D + âm thanh giấy chân thật, EPUB/TXT/MD/PDF & Đồng bộ Drive)
+          tag_name: v3.9.1
+          name: ChemNote Pro v3.9.1 (Sửa âm thanh lật trang chân thật trên Huawei MatePad HarmonyOS)
           body: |
-            ### ChemNote Pro v3.9.0
-            - **Thế giới Sách (Book World) tối ưu giao diện dọc:**
-              - Nút chuyển **Thế giới Sách** ngay dưới mục **Cài đặt & Cập nhật** trong thanh điều hướng, không gian đọc sách tách biệt hoàn toàn với kệ Ghi chú.
-              - Thẻ **Tiếp tục đọc**, kệ bìa **2.5D** trực quan, bộ lọc sách (*Tất cả / Đang đọc / Yêu thích / Đã xong*) và hỗ trợ nhập đa định dạng **PDF, EPUB, TXT, MD, DOCX**.
-            - **Lật trang 3D 144Hz & Âm thanh giấy chân thật:**
-              - Động cơ lật trang 3D 144Hz mượt mà kèm đổ bóng gáy sách, độ dày tập giấy và âm thanh lật giấy 3 pha chân thật qua Android `SoundPool`.
-              - Chuyển nhanh giữa 2 chế độ đọc **Lật trang** ↔ **Lướt trang** ngay trong trình đọc.
-            - **Thanh công cụ đọc sách gọn nhẹ & Bảo toàn 100% cài đặt:**
-              - Thanh công cụ chuyên biệt khi đọc sách gồm Bút, Bút highlight, Lasso, Pointer, 2 tính năng bàn tay, Bộ màu và Undo/Redo, đồng thời giữ nguyên 100% menu cài đặt 3 chấm.
-            - **Trải nghiệm đọc sách chuyên sâu:**
-              - **4 màu nền đọc** (*Trắng*, *Kem*, *Xám eInk*, *Tối*) cùng tùy chỉnh font chữ, cỡ chữ, giãn dòng và lề ngang (tự động dàn trang lại cho sách EPUB/TXT/MD).
-              - **Mục lục (TOC)** kết hợp danh sách dấu trang, **Nghe đọc TTS gốc Android** (hỗ trợ Tiếng Việt & Tiếng Anh, chỉnh tốc độ) và tính năng **"Tạo trang ghi chú từ đoạn này"** trích thẳng đoạn hay sang sổ ghi chú.
-            - **Đồng bộ Google Drive 2 chiều cho Sách:**
-              - Tự động đồng bộ đầy đủ metadata sách, nét viết tay/highlight, ảnh nền trang, ảnh bìa tùy chỉnh (`customCoverImagePath`) và tệp nội dung phụ trợ (`books_content/<bookId>.json`).
+            ### ChemNote Pro v3.9.1
+            - **Sửa lỗi không phát âm thanh lật trang trên Huawei MatePad 11.5"S (HarmonyOS):**
+              - Chuyển luồng phát âm thanh lật sách sang **`AudioAttributes.USAGE_MEDIA`** để phát ổn định theo âm lượng Phương tiện (Media Volume) ngay cả khi tắt Âm chạm hệ thống hoặc bật Chế độ im lặng/rung.
+              - Bổ sung bộ phát **`AudioTrack` (`MODE_STATIC`)** dự phòng trực tiếp từ bộ đệm PCM trong RAM khi `SoundPool` chưa kịp tải xong hoặc bị hệ thống chặn, đảm bảo 100% mọi lượt lật trang (kể cả trang đầu tiên) đều phát tiếng mượt mà.
+              - Nâng cấp bộ tổng hợp giấy **`v2`** (3 giai đoạn: nhấc mép giấy, luồng gió uốn tờ giấy, nhịp chạm ấm xuống khối sách) với độ lớn rõ ràng, tự nhiên và ấm tai hơn trên loa máy tính bảng.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true
