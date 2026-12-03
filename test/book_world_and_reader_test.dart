@@ -1173,14 +1173,9 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
         'Tốc độ phản ứng phụ thuộc vào năng lượng hoạt hóa.',
       );
 
-      // Unmount widget tree and drain background file I/O safely inside runAsync
+      // Unmount widget tree cleanly (addTearDown disposes appState and removes tempDir)
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
-      await tester.runAsync(() async {
-        await appState.flushPendingSaves();
-        await appState.storage.flushSidecarWrites();
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-      });
     });
 
     test('SyncManager syncs Book JSON, custom cover, and books_content sidecar two-way in Demo Drive mode', () async {
