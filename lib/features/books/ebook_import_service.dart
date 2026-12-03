@@ -52,11 +52,12 @@ class EbookImportService {
 
   static const List<String> supportedExtensions = <String>[
     'epub',
+    'mobi',
     'txt',
     'md',
   ];
 
-  /// Mở trình chọn tệp cho `.epub`, `.txt`, `.md` và chuyển thành trang đọc + sidecar TOC/TTS.
+  /// Mở trình chọn tệp cho `.epub`, `.mobi`, `.txt`, `.md` và chuyển thành trang đọc + sidecar TOC/TTS.
   /// Trả về `null` nếu người dùng hủy chọn tệp.
   Future<EbookImportResult?> pickAndImportEbook({
     required BookReadingTheme theme,
@@ -154,6 +155,15 @@ class EbookImportService {
 
     if (format == 'epub') {
       final parsed = parseEpubBytes(bytes);
+      if (parsed.title != null && parsed.title!.trim().isNotEmpty) {
+        suggestedTitle = parsed.title!.trim();
+      }
+      if (parsed.author != null && parsed.author!.trim().isNotEmpty) {
+        suggestedAuthor = parsed.author!.trim();
+      }
+      chapters = parsed.chapters;
+    } else if (format == 'mobi') {
+      final parsed = parseMobiBytes(bytes);
       if (parsed.title != null && parsed.title!.trim().isNotEmpty) {
         suggestedTitle = parsed.title!.trim();
       }
@@ -1447,9 +1457,381 @@ $bodyBuf
     return _normalizeArchivePath('$baseDir/$cleanHref');
   }
 
+  /// Giải mã và phân tích chuẩn tệp `.mobi` / `.prc` (PalmDB + PalmDOC LZ77 + MOBI + EXTH) thuần Dart:
+  /// - Hỗ trợ không nén (`1`) và nén PalmDOC LZ77 (`2`), báo lỗi rõ ràng cho HUFF/CDIC (`17480`) và DRM (`encryptionType != 0`).
+  /// - Tự động gỡ dữ liệu phụ trợ cuối bản ghi (`extraDataFlags`) trước khi giải nén LZ77.
+  /// - Đọc metadata tiêu đề & tác giả từ MOBI header (`fullName`) và EXTH (`100` Author, `503` Updated Title).
+  /// - Gỡ sạch CSS/màu nội tuyến, `<font>`, `<mbp:*>` và tách chương theo `<mbp:pagebreak/>` hoặc thẻ tiêu đề `<h1>`–`<h3>`.
+  static ({
+    String? title,
+    String? author,
+    List<BookChapterData> chapters,
+  }) parseMobiBytes(Uint8List bytes) {
+    if (bytes.length < 78) {
+      throw const PdfImportException(
+        'Tệp MOBI không hợp lệ hoặc bị hỏng (header PalmDB quá ngắn).',
+      );
+    }
+
+    final fileBd = ByteData.sublistView(bytes);
+    final int numRecords = fileBd.getUint16(76, Endian.big);
+    if (numRecords < 2 || bytes.length < 78 + numRecords * 8) {
+      throw const PdfImportException(
+        'Tệp MOBI không hợp lệ: bảng bản ghi PalmDB bị thiếu hoặc lỗi.',
+      );
+    }
+
+    final pdbNameBytes = <int>[];
+    for (int i = 0; i < 32; i++) {
+      final b = bytes[i];
+      if (b == 0) break;
+      pdbNameBytes.add(b);
+    }
+    final pdbName = _decodeWin1252(pdbNameBytes).replaceAll('_', ' ').trim();
+
+    final recordOffsets = List<int>.filled(numRecords, 0);
+    for (int i = 0; i < numRecords; i++) {
+      recordOffsets[i] = fileBd.getUint32(78 + i * 8, Endian.big);
+    }
+
+    Uint8List sliceRecord(int index) {
+      final start = recordOffsets[index];
+      final end = (index + 1 < numRecords) ? recordOffsets[index + 1] : bytes.length;
+      if (start < 0 || end < start || end > bytes.length) {
+        return Uint8List(0);
+      }
+      return Uint8List.sublistView(bytes, start, end);
+    }
+
+    final rec0 = sliceRecord(0);
+    if (rec0.length < 16) {
+      throw const PdfImportException(
+        'Tệp MOBI không hợp lệ: thiếu header PalmDOC (Record 0).',
+      );
+    }
+
+    final rec0Bd = ByteData.sublistView(rec0);
+    final int compression = rec0Bd.getUint16(0, Endian.big);
+    final int textLength = rec0Bd.getUint32(4, Endian.big);
+    final int rawTextRecordCount = rec0Bd.getUint16(8, Endian.big);
+    final int encryptionType = rec0Bd.getUint16(12, Endian.big);
+
+    if (encryptionType != 0) {
+      throw const PdfImportException(
+        'Tệp MOBI được bảo vệ bản quyền (DRM) nên không thể mở trong ChemNote.',
+      );
+    }
+    if (compression == 17480) {
+      throw const PdfImportException(
+        'Tệp MOBI dùng chuẩn nén HUFF/CDIC hiện chưa được hỗ trợ. Vui lòng chuyển sang EPUB hoặc MOBI chuẩn PalmDOC.',
+      );
+    }
+    if (compression != 1 && compression != 2) {
+      throw PdfImportException(
+        'Định dạng nén MOBI không được hỗ trợ (mã nén: $compression).',
+      );
+    }
+
+    int textEncoding = 1252;
+    int extraDataFlags = 0;
+    String? mobiTitle = pdbName.isNotEmpty ? pdbName : null;
+    String? mobiAuthor;
+
+    final bool hasMobiMagic = rec0.length >= 24 &&
+        rec0[16] == 0x4D && // M
+        rec0[17] == 0x4F && // O
+        rec0[18] == 0x42 && // B
+        rec0[19] == 0x49; // I
+
+    if (hasMobiMagic) {
+      final int mobiHeaderLength = rec0Bd.getUint32(20, Endian.big);
+      if (mobiHeaderLength >= 16 && rec0.length >= 32) {
+        textEncoding = rec0Bd.getUint32(28, Endian.big);
+      }
+      if (mobiHeaderLength >= 76 && rec0.length >= 92) {
+        final int fullNameOffset = rec0Bd.getUint32(84, Endian.big);
+        final int fullNameLength = rec0Bd.getUint32(88, Endian.big);
+        if (fullNameLength > 0 &&
+            fullNameOffset >= 0 &&
+            fullNameOffset + fullNameLength <= rec0.length) {
+          final decodedName = _decodeMobiTextBytes(
+            Uint8List.sublistView(
+              rec0,
+              fullNameOffset,
+              fullNameOffset + fullNameLength,
+            ),
+            textEncoding,
+          ).replaceAll('\u0000', '').trim();
+          if (decodedName.isNotEmpty) {
+            mobiTitle = decodedName;
+          }
+        }
+      }
+      if (mobiHeaderLength >= 228 && rec0.length >= 244) {
+        extraDataFlags = rec0Bd.getUint16(242, Endian.big);
+      }
+
+      if (mobiHeaderLength >= 116 && rec0.length >= 132) {
+        final int exthFlags = rec0Bd.getUint32(128, Endian.big);
+        final int exthStart = 16 + mobiHeaderLength;
+        if ((exthFlags & 0x40) != 0 &&
+            exthStart + 12 <= rec0.length &&
+            rec0[exthStart] == 0x45 && // E
+            rec0[exthStart + 1] == 0x58 && // X
+            rec0[exthStart + 2] == 0x54 && // T
+            rec0[exthStart + 3] == 0x48) {
+          // H
+          final int exthLength = rec0Bd.getUint32(exthStart + 4, Endian.big);
+          final int exthCount = rec0Bd.getUint32(exthStart + 8, Endian.big);
+          final int exthLimit = (exthStart + exthLength)
+              .clamp(exthStart + 12, rec0.length)
+              .toInt();
+          int pos = exthStart + 12;
+          final authors = <String>[];
+          for (int i = 0; i < exthCount && pos + 8 <= exthLimit; i++) {
+            final int recType = rec0Bd.getUint32(pos, Endian.big);
+            final int recLen = rec0Bd.getUint32(pos + 4, Endian.big);
+            if (recLen < 8 || pos + recLen > exthLimit) break;
+            if (recLen > 8 && (recType == 100 || recType == 503)) {
+              final valBytes = Uint8List.sublistView(rec0, pos + 8, pos + recLen);
+              final decoded = _decodeMobiTextBytes(valBytes, textEncoding)
+                  .replaceAll('\u0000', '')
+                  .trim();
+              if (decoded.isNotEmpty) {
+                if (recType == 100 && !authors.contains(decoded)) {
+                  authors.add(decoded);
+                } else if (recType == 503) {
+                  mobiTitle = decoded;
+                }
+              }
+            }
+            pos += recLen;
+          }
+          if (authors.isNotEmpty) {
+            mobiAuthor = authors.join(', ');
+          }
+        }
+      }
+    }
+
+    final int textRecordCount =
+        rawTextRecordCount.clamp(0, numRecords - 1).toInt();
+    final decompressedBuilder = BytesBuilder(copy: false);
+    for (int recIdx = 1; recIdx <= textRecordCount; recIdx++) {
+      final rawRec = sliceRecord(recIdx);
+      if (rawRec.isEmpty) continue;
+      final stripped = extraDataFlags != 0
+          ? _stripMobiExtraTrailingData(rawRec, extraDataFlags)
+          : rawRec;
+      if (stripped.isEmpty) continue;
+      if (compression == 1) {
+        decompressedBuilder.add(stripped);
+      } else {
+        decompressedBuilder.add(_decompressPalmDocLz77(stripped));
+      }
+    }
+
+    var allTextBytes = decompressedBuilder.takeBytes();
+    if (textLength > 0 && textLength < allTextBytes.length) {
+      allTextBytes = Uint8List.sublistView(allTextBytes, 0, textLength);
+    }
+
+    final decodedHtml = _decodeMobiTextBytes(allTextBytes, textEncoding);
+    final chapters = _splitMobiHtmlIntoChapters(
+      decodedHtml,
+      fallbackTitle: mobiTitle ?? 'Sách MOBI',
+    );
+
+    return (
+      title: mobiTitle,
+      author: mobiAuthor,
+      chapters: chapters,
+    );
+  }
+
+  static Uint8List _stripMobiExtraTrailingData(Uint8List record, int flags) {
+    int end = record.length;
+    int bitFlags = flags >> 1;
+    while (bitFlags != 0 && end > 0) {
+      if ((bitFlags & 1) != 0) {
+        final trailingLen = _readBackwardVwi(record, end);
+        if (trailingLen <= 0 || trailingLen > end) break;
+        end -= trailingLen;
+      }
+      bitFlags >>= 1;
+    }
+    if ((flags & 1) != 0 && end > 0) {
+      final overlapLen = (record[end - 1] & 0x03) + 1;
+      end = (end - overlapLen).clamp(0, end).toInt();
+    }
+    if (end <= 0) return Uint8List(0);
+    if (end == record.length) return record;
+    return Uint8List.sublistView(record, 0, end);
+  }
+
+  static int _readBackwardVwi(Uint8List data, int endExclusive) {
+    int value = 0;
+    int shift = 0;
+    int pos = endExclusive - 1;
+    int count = 0;
+    while (pos >= 0 && count < 4) {
+      final b = data[pos];
+      value |= (b & 0x7F) << shift;
+      shift += 7;
+      count++;
+      pos--;
+      if ((b & 0x80) != 0) break;
+    }
+    return value;
+  }
+
+  static Uint8List _decompressPalmDocLz77(Uint8List src) {
+    final buf = <int>[];
+    int i = 0;
+    final len = src.length;
+    while (i < len) {
+      final b = src[i++];
+      if (b == 0x00 || (b >= 0x09 && b <= 0x7F)) {
+        buf.add(b);
+      } else if (b >= 0x01 && b <= 0x08) {
+        for (int k = 0; k < b && i < len; k++) {
+          buf.add(src[i++]);
+        }
+      } else if (b >= 0x80 && b <= 0xBF) {
+        if (i >= len) break;
+        final next = src[i++];
+        final pair = (b << 8) | next;
+        final distance = (pair >> 3) & 0x7FF;
+        final copyLen = (pair & 0x07) + 3;
+        if (distance > 0 && distance <= buf.length) {
+          for (int k = 0; k < copyLen; k++) {
+            buf.add(buf[buf.length - distance]);
+          }
+        }
+      } else {
+        // 0xC0..0xFF: dấu cách (0x20) theo sau bởi ký tự (b ^ 0x80)
+        buf.add(0x20);
+        buf.add(b ^ 0x80);
+      }
+    }
+    return Uint8List.fromList(buf);
+  }
+
+  static const List<int> _win1252ExtraTable = <int>[
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+  ];
+
+  static String _decodeWin1252(List<int> bytes) {
+    final codeUnits = List<int>.filled(bytes.length, 0);
+    for (int i = 0; i < bytes.length; i++) {
+      final b = bytes[i] & 0xFF;
+      if (b >= 0x80 && b <= 0x9F) {
+        codeUnits[i] = _win1252ExtraTable[b - 0x80];
+      } else {
+        codeUnits[i] = b;
+      }
+    }
+    return String.fromCharCodes(codeUnits);
+  }
+
+  static String _decodeMobiTextBytes(Uint8List bytes, int textEncoding) {
+    if (bytes.isEmpty) return '';
+    if (textEncoding == 65001) {
+      return utf8.decode(bytes, allowMalformed: true);
+    }
+    return _decodeWin1252(bytes);
+  }
+
+  static String _sanitizeMobiSectionHtml(String rawSection) {
+    var html = rawSection
+        .replaceAll(RegExp(r'</?mbp:[^>]*>', caseSensitive: false), '')
+        .replaceAll(RegExp(r'</?font\b[^>]*>', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(
+            r'''\s+(?:filepos|recindex|mediarecindex|aid)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)''',
+            caseSensitive: false,
+          ),
+          '',
+        );
+    return _sanitizeEpubHtml(html);
+  }
+
+  static List<BookChapterData> _splitMobiHtmlIntoChapters(
+    String rawHtml, {
+    required String fallbackTitle,
+  }) {
+    var working = rawHtml.trim();
+    if (working.isEmpty) return const [];
+
+    final bodyMatch = RegExp(
+      r'<body\b[^>]*>([\s\S]*?)</body>',
+      caseSensitive: false,
+    ).firstMatch(working);
+    if (bodyMatch != null) {
+      working = bodyMatch.group(1) ?? working;
+    }
+
+    // Ưu tiên tách chương theo thẻ <mbp:pagebreak/> của chuẩn MOBI
+    final pagebreakRegex = RegExp(
+      r'<mbp:pagebreak\b[^>]*/?>',
+      caseSensitive: false,
+    );
+    List<String> rawSections;
+    if (pagebreakRegex.hasMatch(working)) {
+      rawSections = working.split(pagebreakRegex);
+    } else {
+      // Nếu không có pagebreak, tách theo ranh giới tiêu đề <h1>–<h3>
+      final headingSplit = working.split(
+        RegExp(r'(?=<h[1-3]\b)', caseSensitive: false),
+      );
+      rawSections = headingSplit.length > 1 ? headingSplit : <String>[working];
+    }
+
+    final chapters = <BookChapterData>[];
+    for (final rawSec in rawSections) {
+      final cleanedHtml = _sanitizeMobiSectionHtml(rawSec);
+      final plainText = _htmlToPlainText(cleanedHtml);
+      if (plainText.trim().isEmpty) continue;
+
+      final heading = _extractFirstHeading(cleanedHtml);
+      final title = (heading != null && heading.trim().isNotEmpty)
+          ? heading.trim()
+          : (rawSections.length == 1
+              ? fallbackTitle
+              : 'Chương ${chapters.length + 1}');
+      final bool looksHtml = RegExp(r'<[a-zA-Z][^>]*>').hasMatch(cleanedHtml);
+      final finalHtml = looksHtml
+          ? cleanedHtml
+          : _paragraphsToChapter(title, _splitPlainParagraphs(plainText)).htmlBody;
+
+      chapters.add(
+        BookChapterData(
+          title: title,
+          htmlBody: finalHtml,
+          plainText: plainText,
+          level: 0,
+        ),
+      );
+    }
+
+    // Fallback tách đoạn nếu cả sách chỉ có 1 khối rất dài không có pagebreak/heading
+    if (chapters.length == 1 && chapters.first.plainText.length > 8000) {
+      final chunked = parsePlainText(chapters.first.plainText, fallbackTitle);
+      if (chunked.length > 1) {
+        return chunked;
+      }
+    }
+
+    return chapters;
+  }
+
   static String _detectFormat(String fileName) {
     final lower = fileName.trim().toLowerCase();
     if (lower.endsWith('.epub')) return 'epub';
+    if (lower.endsWith('.mobi') || lower.endsWith('.prc')) return 'mobi';
     if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'md';
     return 'txt';
   }

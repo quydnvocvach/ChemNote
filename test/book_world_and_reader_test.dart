@@ -16,6 +16,7 @@ import 'package:chemnote/features/books/book_world_screen.dart';
 import 'package:chemnote/features/books/ebook_import_service.dart';
 import 'package:chemnote/features/canvas/editor_toolbar.dart';
 import 'package:chemnote/features/library/library_screen.dart';
+import 'package:chemnote/features/pdf/pdf_import_service.dart';
 import 'package:chemnote/features/sync/sync_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -877,6 +878,203 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       expect(styledHtml, contains('20.0pt'));
       expect(styledHtml, contains('1.80'));
       expect(styledHtml, contains('60px'));
+    });
+
+    test('EbookImportService.parseMobiBytes decompresses PalmDOC LZ77, parses MOBI/EXTH metadata, strips CSS & handles DRM', () {
+      expect(EbookImportService.supportedExtensions, contains('mobi'));
+
+      Uint8List compressPalmDocLz77(Uint8List raw) {
+        final out = <int>[];
+        int i = 0;
+        while (i < raw.length) {
+          int bestDist = 0;
+          int bestLen = 0;
+          final maxDist = i < 2047 ? i : 2047;
+          for (int dist = 1; dist <= maxDist; dist++) {
+            int matchLen = 0;
+            while (matchLen < 10 &&
+                i + matchLen < raw.length &&
+                raw[i - dist + matchLen] == raw[i + matchLen]) {
+              matchLen++;
+            }
+            if (matchLen >= 3 && matchLen > bestLen) {
+              bestLen = matchLen;
+              bestDist = dist;
+              if (bestLen == 10) break;
+            }
+          }
+          if (bestLen >= 3) {
+            final pair = 0x8000 | (bestDist << 3) | (bestLen - 3);
+            out.add((pair >> 8) & 0xFF);
+            out.add(pair & 0xFF);
+            i += bestLen;
+            continue;
+          }
+          final b = raw[i];
+          if (b == 0x20 &&
+              i + 1 < raw.length &&
+              raw[i + 1] >= 0x40 &&
+              raw[i + 1] <= 0x7F) {
+            out.add(raw[i + 1] ^ 0x80);
+            i += 2;
+          } else if (b == 0x00 || (b >= 0x09 && b <= 0x7F)) {
+            out.add(b);
+            i++;
+          } else {
+            final chunk = <int>[];
+            while (i < raw.length &&
+                chunk.length < 8 &&
+                (raw[i] < 0x09 && raw[i] != 0x00 || raw[i] >= 0x80)) {
+              chunk.add(raw[i++]);
+            }
+            out.add(chunk.length);
+            out.addAll(chunk);
+          }
+        }
+        return Uint8List.fromList(out);
+      }
+
+      Uint8List buildMobiBinary({
+        required String html,
+        required String exthAuthor,
+        required String exthTitle,
+        int compression = 2,
+        int encryptionType = 0,
+      }) {
+        final rawText = Uint8List.fromList(utf8.encode(html));
+        final textPayload =
+            compression == 2 ? compressPalmDocLz77(rawText) : rawText;
+
+        final authorBytes = utf8.encode(exthAuthor);
+        final titleBytes = utf8.encode(exthTitle);
+        final fallbackNameBytes = utf8.encode('Fallback Mobi Name');
+
+        const int mobiHeaderLen = 232;
+        final int exthLen =
+            12 + (8 + authorBytes.length) + (8 + titleBytes.length);
+        final int fullNameOffset = 16 + mobiHeaderLen + exthLen;
+        final int rec0Len = fullNameOffset + fallbackNameBytes.length;
+
+        final rec0 = Uint8List(rec0Len);
+        final r0 = ByteData.sublistView(rec0);
+        // PalmDOC 16-byte header
+        r0.setUint16(0, compression, Endian.big);
+        r0.setUint32(4, rawText.length, Endian.big);
+        r0.setUint16(8, 1, Endian.big); // textRecordCount
+        r0.setUint16(10, 4096, Endian.big);
+        r0.setUint16(12, encryptionType, Endian.big);
+        // MOBI header at offset 16
+        rec0.setRange(16, 20, utf8.encode('MOBI'));
+        r0.setUint32(20, mobiHeaderLen, Endian.big);
+        r0.setUint32(24, 2, Endian.big);
+        r0.setUint32(28, 65001, Endian.big); // UTF-8
+        r0.setUint32(84, fullNameOffset, Endian.big);
+        r0.setUint32(88, fallbackNameBytes.length, Endian.big);
+        r0.setUint32(128, 0x40, Endian.big); // EXTH present
+        r0.setUint16(242, 0, Endian.big); // extraDataFlags
+        // EXTH header at offset 16 + 232 = 248
+        final int exthStart = 16 + mobiHeaderLen;
+        rec0.setRange(exthStart, exthStart + 4, utf8.encode('EXTH'));
+        r0.setUint32(exthStart + 4, exthLen, Endian.big);
+        r0.setUint32(exthStart + 8, 2, Endian.big);
+        int pos = exthStart + 12;
+        r0.setUint32(pos, 100, Endian.big); // Author
+        r0.setUint32(pos + 4, 8 + authorBytes.length, Endian.big);
+        rec0.setRange(pos + 8, pos + 8 + authorBytes.length, authorBytes);
+        pos += 8 + authorBytes.length;
+        r0.setUint32(pos, 503, Endian.big); // Updated Title
+        r0.setUint32(pos + 4, 8 + titleBytes.length, Endian.big);
+        rec0.setRange(pos + 8, pos + 8 + titleBytes.length, titleBytes);
+        // Full name
+        rec0.setRange(
+          fullNameOffset,
+          fullNameOffset + fallbackNameBytes.length,
+          fallbackNameBytes,
+        );
+
+        // PalmDB 78-byte header + 2 * 8-byte record entries = 94 bytes
+        const int dataStart = 78 + 2 * 8;
+        final fileBytes = Uint8List(dataStart + rec0.length + textPayload.length);
+        final fbd = ByteData.sublistView(fileBytes);
+        final pdbNameBytes = utf8.encode('Hoa_Hoc_MOBI');
+        fileBytes.setRange(0, pdbNameBytes.length, pdbNameBytes);
+        fbd.setUint16(76, 2, Endian.big); // numRecords = 2
+        fbd.setUint32(78, dataStart, Endian.big);
+        fbd.setUint32(86, dataStart + rec0.length, Endian.big);
+        fileBytes.setRange(dataStart, dataStart + rec0.length, rec0);
+        fileBytes.setRange(
+          dataStart + rec0.length,
+          dataStart + rec0.length + textPayload.length,
+          textPayload,
+        );
+        return fileBytes;
+      }
+
+      const sampleMobiHtml = '''<html><head><style>body{color:red;background:#000;}</style></head>
+<body bgcolor="#000000" style="color:yellow;">
+<h1 style="color:red;">Chương 1: Nguyên tử</h1>
+<p><font color="blue">Cấu tạo nguyên tử và năng lượng liên kết.</font> Năng lượng liên kết quyết định độ bền phân tử.</p>
+<mbp:pagebreak/>
+<h2>Chương 2: Phản ứng oxi hóa khử</h2>
+<p style="font-size:9px;">Quá trình nhường và nhận electron.</p>
+</body></html>''';
+
+      final mobiBytes = buildMobiBinary(
+        html: sampleMobiHtml,
+        exthAuthor: 'Nguyễn Đình Soa',
+        exthTitle: 'Hóa Học Đại Cương Toàn Tập',
+        compression: 2,
+        encryptionType: 0,
+      );
+
+      final parsed = EbookImportService.parseMobiBytes(mobiBytes);
+      expect(parsed.title, 'Hóa Học Đại Cương Toàn Tập');
+      expect(parsed.author, 'Nguyễn Đình Soa');
+      expect(parsed.chapters.length, 2);
+      expect(parsed.chapters[0].title, 'Chương 1: Nguyên tử');
+      expect(
+        parsed.chapters[0].plainText,
+        contains('Cấu tạo nguyên tử và năng lượng liên kết.'),
+      );
+      expect(parsed.chapters[1].title, 'Chương 2: Phản ứng oxi hóa khử');
+      expect(
+        parsed.chapters[1].plainText,
+        contains('Quá trình nhường và nhận electron.'),
+      );
+
+      final ch0HtmlLower = parsed.chapters[0].htmlBody.toLowerCase();
+      expect(ch0HtmlLower.contains('<style'), isFalse);
+      expect(ch0HtmlLower.contains('style='), isFalse);
+      expect(ch0HtmlLower.contains('color='), isFalse);
+      expect(ch0HtmlLower.contains('bgcolor='), isFalse);
+      expect(ch0HtmlLower.contains('<font'), isFalse);
+      expect(ch0HtmlLower.contains('mbp:'), isFalse);
+
+      // DRM-encrypted MOBI (encryptionType == 2) throws PdfImportException cleanly
+      final drmMobi = buildMobiBinary(
+        html: '<p>DRM protected</p>',
+        exthAuthor: 'DRM Author',
+        exthTitle: 'DRM Book',
+        compression: 1,
+        encryptionType: 2,
+      );
+      expect(
+        () => EbookImportService.parseMobiBytes(drmMobi),
+        throwsA(isA<PdfImportException>()),
+      );
+
+      // HUFF/CDIC MOBI (compression == 17480) throws PdfImportException cleanly
+      final huffMobi = buildMobiBinary(
+        html: '<p>HUFF</p>',
+        exthAuthor: 'Author',
+        exthTitle: 'Huff Book',
+        compression: 17480,
+        encryptionType: 0,
+      );
+      expect(
+        () => EbookImportService.parseMobiBytes(huffMobi),
+        throwsA(isA<PdfImportException>()),
+      );
     });
 
     test('BookTextContent sidecar isolation, typography prefs persistence, and createNoteFromBookExcerpt', () async {

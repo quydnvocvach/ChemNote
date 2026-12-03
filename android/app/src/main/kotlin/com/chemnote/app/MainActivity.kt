@@ -397,6 +397,8 @@ class MainActivity : FlutterActivity() {
         return when (ext.lowercase().trimStart('.')) {
             "pdf" -> "application/pdf"
             "epub" -> "application/epub+zip"
+            "mobi" -> "application/x-mobipocket-ebook"
+            "prc" -> "application/x-mobipocket-ebook"
             "txt" -> "text/plain"
             "md" -> "text/markdown"
             "doc" -> "application/msword"
@@ -472,10 +474,18 @@ class MainActivity : FlutterActivity() {
             pendingDocumentResult?.success(null)
             pendingDocumentResult = result
             val initialUri = buildInitialDocumentsUri(initialDirectory)
-            val mimeTypes = extensions
-                .map { mimeTypeForExtension(it) }
-                .filter { it.isNotEmpty() }
-                .distinct()
+            val normalizedExts = extensions.map { it.lowercase().trimStart('.') }
+            val hasWeaklyMappedExt = normalizedExts.any {
+                it == "mobi" || it == "prc" || it == "md" || it == "epub"
+            }
+            val mimeTypes = if (hasWeaklyMappedExt) {
+                listOf("*/*")
+            } else {
+                normalizedExts
+                    .map { mimeTypeForExtension(it) }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            }
 
             // Luôn ưu tiên trình quản lý Tệp tin Huawei (com.huawei.filemanager / hidisk) trước Google DocumentsUI.
             val huaweiOpenDocIntent = buildFilePickerIntent(
@@ -1574,7 +1584,7 @@ class MainActivity : FlutterActivity() {
 
     private val pageFlipVariants = arrayOf(
         PaperFlipVariant(
-            fileName = "page_flip_fwd_v2_0.wav",
+            fileName = "page_flip_fwd_v3_0.wav",
             seed = 104729L,
             durationMs = 320,
             reverse = false,
@@ -1586,7 +1596,7 @@ class MainActivity : FlutterActivity() {
             thumpHz = 245.0,
         ),
         PaperFlipVariant(
-            fileName = "page_flip_fwd_v2_1.wav",
+            fileName = "page_flip_fwd_v3_1.wav",
             seed = 224737L,
             durationMs = 332,
             reverse = false,
@@ -1598,7 +1608,7 @@ class MainActivity : FlutterActivity() {
             thumpHz = 225.0,
         ),
         PaperFlipVariant(
-            fileName = "page_flip_fwd_v2_2.wav",
+            fileName = "page_flip_fwd_v3_2.wav",
             seed = 350377L,
             durationMs = 308,
             reverse = false,
@@ -1610,7 +1620,7 @@ class MainActivity : FlutterActivity() {
             thumpHz = 265.0,
         ),
         PaperFlipVariant(
-            fileName = "page_flip_back_v2.wav",
+            fileName = "page_flip_back_v3.wav",
             seed = 499796L,
             durationMs = 286,
             reverse = true,
@@ -1631,7 +1641,7 @@ class MainActivity : FlutterActivity() {
             pageFlipPreloadStarted = true
             val audioAttrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                 .build()
             pool = SoundPool.Builder()
                 .setMaxStreams(4)
@@ -1755,11 +1765,11 @@ class MainActivity : FlutterActivity() {
             }
         }
 
+        val chosenVariant = pageFlipVariants[chosenVariantIndex.coerceIn(0, pageFlipVariants.lastIndex)]
         val readyPcm = pcmBuffer ?: run {
-            val variant = pageFlipVariants[chosenVariantIndex.coerceIn(0, pageFlipVariants.lastIndex)]
-            val fresh = synthesizePaperFlipPcm(variant)
+            val fresh = synthesizePaperFlipPcm(chosenVariant)
             synchronized(pageFlipLock) {
-                if (variant.reverse) {
+                if (chosenVariant.reverse) {
                     backwardFlipPcmBuffer = fresh
                 } else if (chosenVariantIndex < forwardFlipPcmBuffers.size) {
                     forwardFlipPcmBuffers[chosenVariantIndex] = fresh
@@ -1768,10 +1778,16 @@ class MainActivity : FlutterActivity() {
             fresh
         }
 
-        return playPcmViaAudioTrack(readyPcm, effectiveVol, rate)
+        return playPcmViaAudioTrackWithMediaFallback(
+            variant = chosenVariant,
+            pcm = readyPcm,
+            volume = effectiveVol,
+            rate = rate,
+        )
     }
 
-    private fun playPcmViaAudioTrack(
+    private fun playPcmViaAudioTrackWithMediaFallback(
+        variant: PaperFlipVariant,
         pcm: ShortArray,
         volume: Float,
         rate: Float,
@@ -1779,12 +1795,18 @@ class MainActivity : FlutterActivity() {
         if (pcm.isEmpty() || isActivityDestroyed) return false
         Thread {
             var track: AudioTrack? = null
+            var playedViaTrack = false
             try {
                 val sampleRate = 44100
-                val byteSize = pcm.size * 2
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                ).coerceAtLeast(4096)
+                val bufferSize = maxOf(minBuf * 2, 8192)
                 val audioAttrs = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build()
                 val audioFormat = AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -1794,23 +1816,29 @@ class MainActivity : FlutterActivity() {
                 val built = AudioTrack.Builder()
                     .setAudioAttributes(audioAttrs)
                     .setAudioFormat(audioFormat)
-                    .setBufferSizeInBytes(byteSize)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
                 track = built
                 if (built.state == AudioTrack.STATE_INITIALIZED) {
-                    val written = built.write(pcm, 0, pcm.size)
-                    if (written > 0) {
-                        built.setVolume(volume.coerceIn(0.05f, 1.0f))
-                        val targetRate = (sampleRate * rate).toInt().coerceIn(32000, 56000)
-                        built.playbackRate = targetRate
-                        built.play()
+                    built.setVolume(volume.coerceIn(0.08f, 1.0f))
+                    val targetRate = (sampleRate * rate).toInt().coerceIn(36000, 48000)
+                    runCatching { built.playbackRate = targetRate }
+                    built.play()
+                    var offset = 0
+                    while (offset < pcm.size && !isActivityDestroyed) {
+                        val written = built.write(pcm, offset, pcm.size - offset)
+                        if (written <= 0) break
+                        offset += written
+                    }
+                    if (offset > 0) {
+                        playedViaTrack = true
                         val playbackMs = ((pcm.size.toLong() * 1000L) / targetRate.toLong()) + 120L
                         Thread.sleep(playbackMs.coerceIn(320L, 650L))
                     }
                 }
             } catch (_: Exception) {
-                // Bỏ qua an toàn nếu hệ thống tạm thời khóa luồng âm thanh.
+                // Chuyển xuống tầng dự phòng MediaPlayer nếu AudioTrack gặp lỗi trên thiết bị.
             } finally {
                 runCatching {
                     track?.let { t ->
@@ -1821,8 +1849,52 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             }
+            if (!playedViaTrack && !isActivityDestroyed) {
+                playWavViaOneShotMediaPlayer(variant, pcm, volume)
+            }
         }.start()
         return true
+    }
+
+    private fun playWavViaOneShotMediaPlayer(
+        variant: PaperFlipVariant,
+        pcm: ShortArray,
+        volume: Float,
+    ) {
+        var player: MediaPlayer? = null
+        try {
+            val sfxDir = File(cacheDir, "chemnote_sfx")
+            if (!sfxDir.exists()) {
+                sfxDir.mkdirs()
+            }
+            val wavFile = File(sfxDir, variant.fileName)
+            if (!wavFile.exists() || wavFile.length() <= 44L) {
+                writePcmToWav(wavFile, pcm)
+            }
+            if (!wavFile.exists() || wavFile.length() <= 44L) return
+
+            val mp = MediaPlayer()
+            player = mp
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            mp.setAudioAttributes(attrs)
+            mp.setDataSource(wavFile.absolutePath)
+            val clampedVol = volume.coerceIn(0.08f, 1.0f)
+            mp.setVolume(clampedVol, clampedVol)
+            mp.setOnCompletionListener { completed ->
+                runCatching { completed.release() }
+            }
+            mp.setOnErrorListener { errored, _, _ ->
+                runCatching { errored.release() }
+                true
+            }
+            mp.prepare()
+            mp.start()
+        } catch (_: Exception) {
+            runCatching { player?.release() }
+        }
     }
 
     private fun pickLoadedFlipSoundId(forward: Boolean): Int {
@@ -1962,7 +2034,7 @@ class MainActivity : FlutterActivity() {
                 val hp1 = white - kHp * v1Hp - v2Hp
 
                 val frictionMod = 0.84 + 0.16 * sin(2.0 * PI * 56.0 * tSec)
-                sample += (0.72 * bp1 + 0.28 * hp1) * env1 * frictionMod * 0.58
+                sample += (0.72 * bp1 + 0.28 * hp1) * env1 * frictionMod * 0.66
             }
 
             // Giai đoạn 2 (45..225ms): Luồng không khí & độ uốn tờ giấy quét 2 cực cộng hưởng
@@ -2019,7 +2091,7 @@ class MainActivity : FlutterActivity() {
                 val c1 = exp(-((tMs - crinkle1Ms) / 5.2).pow(2.0))
                 val c2 = exp(-((tMs - crinkle2Ms) / 4.6).pow(2.0))
                 val c3 = exp(-((tMs - crinkle3Ms) / 5.8).pow(2.0))
-                val crinkleEnv = 0.22 * (c1 + 0.85 * c2 + 0.72 * c3)
+                val crinkleEnv = 0.26 * (c1 + 0.85 * c2 + 0.72 * c3)
 
                 val whooshEnv = sin(PI * u2).coerceAtLeast(0.0).pow(1.15) * (0.82 + 0.18 * u2)
                 val flutter = 1.0 +
@@ -2071,13 +2143,13 @@ class MainActivity : FlutterActivity() {
                 s3RustleIc2 = 2.0 * v2R - s3RustleIc2
                 val bpRustle = v1R * kR
 
-                sample += (bpThump * 0.65 + bodyTap) * thumpEnv + bpRustle * rustleEnv * 0.36
+                sample += (bpThump * 0.68 + bodyTap) * thumpEnv + bpRustle * rustleEnv * 0.42
             }
 
             raw[i] = sample
         }
 
-        // Khử DC, bo mượt 5ms đầu & 8ms cuối, nén mềm ấm (drive 2.65) và chuẩn hóa đỉnh về 0.95
+        // Khử DC, bo mượt 5ms đầu & 8ms cuối, nén mềm ấm (drive 3.0) và chuẩn hóa đỉnh về 0.98
         val fadeInSamples = ((sampleRate * 5) / 1000).coerceAtLeast(1)
         val fadeOutSamples = ((sampleRate * 8) / 1000).coerceAtLeast(1)
         var prevX = 0.0
@@ -2099,13 +2171,13 @@ class MainActivity : FlutterActivity() {
                 win *= 0.5 * (1.0 - cos(PI * distFromEnd.toDouble() / fadeOutSamples.toDouble()))
             }
 
-            val shaped = tanh(dcFree * win * 2.65)
+            val shaped = tanh(dcFree * win * 3.0)
             raw[i] = shaped
             val mag = kotlin.math.abs(shaped)
             if (mag > peak) peak = mag
         }
 
-        val normGain = 0.95 / peak
+        val normGain = 0.98 / peak
         val pcm = ShortArray(totalSamples)
         for (i in 0 until totalSamples) {
             pcm[i] = (raw[i] * normGain * 32767.0).toInt().coerceIn(-32767, 32767).toShort()

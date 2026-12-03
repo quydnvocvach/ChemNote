@@ -6863,8 +6863,20 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     notebook,
                   ),
                   bookFlipSoundEnabled: appState.bookFlipSoundEnabled,
-                  onToggleBookFlipSound: () => appState
-                      .setBookFlipSoundEnabled(!appState.bookFlipSoundEnabled),
+                  onToggleBookFlipSound: () {
+                    final bool nextEnabled = !appState.bookFlipSoundEnabled;
+                    appState.setBookFlipSoundEnabled(nextEnabled);
+                    if (nextEnabled) {
+                      unawaited(
+                        BookFlipSoundService.instance.playFlip(
+                          enabled: true,
+                          volume: appState.bookFlipSoundVolume,
+                          forward: true,
+                          intensity: 0.95,
+                        ),
+                      );
+                    }
+                  },
                   isCurrentPageBookmarked: currentPage.isBookmarked,
                   onToggleBookmarkQuick: () =>
                       appState.toggleBookmark(notebook.id, currentPage.id),

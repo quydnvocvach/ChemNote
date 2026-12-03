@@ -160,17 +160,19 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.9.1 with APK
+      - name: Publish Release v3.9.2 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.9.1
-          name: ChemNote Pro v3.9.1 (Sửa âm thanh lật trang chân thật trên Huawei MatePad HarmonyOS)
+          tag_name: v3.9.2
+          name: ChemNote Pro v3.9.2 (Sửa dứt điểm âm thanh lật trang HarmonyOS & hỗ trợ sách MOBI)
           body: |
-            ### ChemNote Pro v3.9.1
-            - **Sửa lỗi không phát âm thanh lật trang trên Huawei MatePad 11.5"S (HarmonyOS):**
-              - Chuyển luồng phát âm thanh lật sách sang **`AudioAttributes.USAGE_MEDIA`** để phát ổn định theo âm lượng Phương tiện (Media Volume) ngay cả khi tắt Âm chạm hệ thống hoặc bật Chế độ im lặng/rung.
-              - Bổ sung bộ phát **`AudioTrack` (`MODE_STATIC`)** dự phòng trực tiếp từ bộ đệm PCM trong RAM khi `SoundPool` chưa kịp tải xong hoặc bị hệ thống chặn, đảm bảo 100% mọi lượt lật trang (kể cả trang đầu tiên) đều phát tiếng mượt mà.
-              - Nâng cấp bộ tổng hợp giấy **`v2`** (3 giai đoạn: nhấc mép giấy, luồng gió uốn tờ giấy, nhịp chạm ấm xuống khối sách) với độ lớn rõ ràng, tự nhiên và ấm tai hơn trên loa máy tính bảng.
+            ### ChemNote Pro v3.9.2
+            - **Sửa dứt điểm âm thanh lật trang trên Huawei MatePad 11.5"S (HarmonyOS):**
+              - Nâng cấp toàn bộ pipeline âm thanh lật sách 3 tầng (`SoundPool` → `AudioTrack` `MODE_STREAM` → `MediaPlayer` dự phòng từ tệp WAV `v3`) đều dùng **`USAGE_MEDIA` + `CONTENT_TYPE_MUSIC`** để miễn nhiễm với chế độ lọc âm chạm / Histen của HarmonyOS.
+              - Tăng độ rõ và độ dày ấm cho âm lật giấy `v3`, kèm **phát tiếng thử tức thì** ngay khi bật nút âm thanh lật trang trong trình đọc sách.
+            - **Hỗ trợ đọc sách định dạng `.mobi` / `.prc` thuần Dart:**
+              - Tích hợp bộ giải mã PalmDB + PalmDOC LZ77 + MOBI + EXTH (UTF-8 / Windows-1252) ngay trên máy (offline hoàn toàn), tự động bóc tiêu đề/tác giả, tách chương theo `<mbp:pagebreak/>` / tiêu đề, gỡ CSS/màu gốc để khớp 4 nền đọc (Trắng, Kem, Xám eInk, Tối) và hiển thị đầy đủ trong **Mục lục (TOC)**, **Nghe đọc TTS** và **Đồng bộ Google Drive**.
+              - Khắc phục trình chọn tệp trên Huawei File Manager không bị mờ (grey-out) tệp `.mobi`, `.epub`, `.md`.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

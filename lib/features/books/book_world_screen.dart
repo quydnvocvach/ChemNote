@@ -303,7 +303,7 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Hỗ trợ PDF · EPUB · TXT · MD · DOCX — khóa nền sắc nét để lật trang 144Hz và viết chú thích bằng M-Pencil 3.',
+                'Hỗ trợ PDF · EPUB · MOBI · TXT · MD · DOCX — khóa nền sắc nét để lật trang 144Hz và viết chú thích bằng M-Pencil 3.',
                 style: TextStyle(
                   color: palette.muted,
                   fontSize: 13,
@@ -329,7 +329,7 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
                 palette: palette,
                 icon: Icons.auto_stories_rounded,
                 badge: 'Ebook',
-                title: 'Nhập Ebook (EPUB, TXT, MD)',
+                title: 'Nhập Ebook (EPUB, MOBI, TXT, MD)',
                 subtitle:
                     'Dàn trang theo 4 màu nền, cỡ chữ, mục lục (TOC) & nghe đọc giọng nói (TTS).',
                 emphasized: true,
@@ -1646,7 +1646,7 @@ class _BookWorldScreenState extends State<BookWorldScreen> {
               ),
               const SizedBox(height: 12),
               Text(
-                'Hỗ trợ PDF · EPUB · TXT · MD · DOCX',
+                'Hỗ trợ PDF · EPUB · MOBI · TXT · MD · DOCX',
                 style: TextStyle(
                   color: palette.muted.withValues(alpha: 0.85),
                   fontSize: 11.5,
