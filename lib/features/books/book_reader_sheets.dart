@@ -598,12 +598,13 @@ class _BookTocAndToolsSheetBodyState extends State<_BookTocAndToolsSheetBody>
             ),
           )
         else
-          Container(
-            decoration: BoxDecoration(
-              color: cardBg,
+          Material(
+            color: cardBg,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: borderColor),
+              side: BorderSide(color: borderColor),
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
                 for (int i = 0; i < toc.length; i++) ...[
@@ -691,12 +692,13 @@ class _BookTocAndToolsSheetBodyState extends State<_BookTocAndToolsSheetBody>
             ),
           )
         else
-          Container(
-            decoration: BoxDecoration(
-              color: cardBg,
+          Material(
+            color: cardBg,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: borderColor),
+              side: BorderSide(color: borderColor),
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
                 for (int i = 0; i < bookmarkedIndices.length; i++) ...[
