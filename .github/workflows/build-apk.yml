@@ -153,6 +153,22 @@ jobs:
       - name: Rename Release APK
         run: cp build/app/outputs/flutter-apk/app-release.apk ChemNote-MatePad-11.5s-release.apk
 
+      - name: Verify real page-flip WAVs are preserved unshrunk inside Release APK
+        run: |
+          python3 - << 'PYEOF'
+          import zipfile, sys
+          expected_sizes = [49960, 65610, 96584]
+          with zipfile.ZipFile("ChemNote-MatePad-11.5s-release.apk") as z:
+              wavs = [(i.filename, i.file_size) for i in z.infolist() if i.filename.endswith(".wav")]
+              print("WAV entries in APK:", wavs)
+              sizes = sorted(sz for _, sz in wavs)
+              for exp in expected_sizes:
+                  if not any(abs(sz - exp) <= 16 for sz in sizes):
+                      print(f"::error::Real page-flip WAV (size ~{exp}B) missing or shrunk by R8 in APK! Found: {wavs}")
+                      sys.exit(1)
+          print("All 3 real page-flip WAVs verified intact inside Release APK!")
+          PYEOF
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -160,22 +176,17 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.11.0 with APK
+      - name: Publish Release v3.11.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.11.0
-          name: ChemNote Pro v3.11.0 (Sách mở 2 trang khi xoay ngang, hiệu ứng lật giấy chân thực 2 pha, 3 tùy chọn âm thanh & ẩn thanh đáy)
+          tag_name: v3.11.1
+          name: ChemNote Pro v3.11.1 (Sửa lỗi R8 lọc mất 3 tệp âm thanh lật giấy thật trong APK Release)
           body: |
-            ### ChemNote Pro v3.11.0
-            - **Sách mở 2 trang song song khi xoay ngang (Landscape Two-Page Spread):**
-              - Khi xoay ngang Huawei MatePad (`>= 720dp`), sách tự động mở thành **cuốn sách 2 trang trải phẳng** với rãnh gáy sách ở giữa, viền giấy hai bên và đánh số trang ở góc ngoài (trái cho trang chẵn, phải cho trang lẻ) như sách in thật; tự động dàn trang lại mượt mà giữ nguyên đúng câu đang đọc khi xoay dọc ↔ ngang.
-              - Chạm vào vùng giữa trang sách để ẩn/hiện thanh tiêu đề mượt mà; vuốt hoặc chạm 2 mép ngoài để lật đôi trang.
-            - **Hiệu ứng lật tờ giấy 2 pha 144Hz chân thực:**
-              - Nâng cấp hoạt ảnh lật trang trong cả chế độ 2 trang lẫn 1 trang: tờ giấy xoay quanh gáy sách 2 pha (`0°→90°` gập mặt trước rồi `90°→180°` mở mặt sau kèm bóng gáy động & độ sáng vồng giấy chân thực).
-            - **3 tùy chọn âm thanh lật giấy thật (0ms độ trễ) + Ngẫu nhiên:**
-              - Thay bằng 3 tệp âm thanh lật giấy thực tế độ trễ 0ms (`Giấy nhẹ - Âm 1`, `Sách chuẩn - Âm 2`, `Giấy dày - Âm 3`, và `Ngẫu nhiên`) chọn trực tiếp & nghe thử ngay trong ngăn cài đặt 3 chấm.
-            - **Ẩn thanh tiến độ đáy, mở rộng không gian đọc tối đa:**
-              - Gỡ thanh tiến độ & mũi tên dưới đáy trong trình đọc sách để tối đa diện tích trang chữ và hiển thị chỉ số `Trang X / Y` tinh gọn ngay góc trang (cả Ebook lẫn PDF).
+            ### ChemNote Pro v3.11.1
+            - **Khắc phục triệt để lỗi 3 kiểu âm thanh lật trang bị giống bản cũ trên bản APK Release:**
+              - Chuyển tham chiếu 3 tệp âm thanh lật giấy thật (`page_flip_style_1.wav`, `page_flip_style_2.wav`, `page_flip_style_3.wav`) trong `MainActivity.kt` từ `resources.getIdentifier(...)` sang hằng biên dịch tĩnh **`R.raw.page_flip_style_1/2/3`** kèm `res/raw/keep.xml` (`tools:keep`) để R8 `shrinkResources` tuyệt đối không cắt bỏ tài nguyên âm thanh khi đóng gói bản Release.
+              - Tự động dọn bộ nhớ đệm âm thanh tổng hợp cũ trong `cacheDir/chemnote_sfx/` khi khởi động để cả 3 kiểu âm (`Âm 1`, `Âm 2`, `Âm 3`, `Ngẫu nhiên`) phát đúng 100% âm thanh lật giấy thật khác biệt rõ rệt.
+              - Bổ sung bước kiểm tra tự động trong CI xác minh đủ cả 3 tệp WAV thật nguyên vẹn dung lượng bên trong tệp APK trước khi phát hành.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true
