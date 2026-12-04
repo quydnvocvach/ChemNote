@@ -245,7 +245,7 @@ void main() {
       expect(defaultNb.pages.first.paperColor, PaperColorType.white);
 
       appState.setDefaultImportDirectory('/storage/emulated/0/Download/ChemPDF');
-      await Future<void>.delayed(const Duration(milliseconds: 60));
+      await storage.flushSidecarWrites();
 
       final reloaded = AppState(storage: storage);
       addTearDown(reloaded.dispose);
