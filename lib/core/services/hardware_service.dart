@@ -423,11 +423,12 @@ class HardwareService {
     }
   }
 
-  /// Phát âm thanh lật trang giấy chân thực (3 biến thể lật tiến + 1 biến thể lật lùi).
+  /// Phát âm thanh lật trang giấy chân thực (3 kiểu thu âm thật: styleIndex 0/1/2 hoặc -1 ngẫu nhiên).
   Future<void> playPageFlipSound({
     bool forward = true,
     double volume = 0.85,
     double intensity = 1.0,
+    int styleIndex = 0,
   }) async {
     if (kIsWeb) return;
     final clampedVolume = volume.clamp(0.0, 1.0).toDouble();
@@ -438,6 +439,7 @@ class HardwareService {
         'forward': forward,
         'volume': clampedVolume,
         'intensity': clampedIntensity,
+        'styleIndex': styleIndex,
       });
     } on MissingPluginException {
       // Bỏ qua an toàn trên Web / Desktop / Unit Tests.

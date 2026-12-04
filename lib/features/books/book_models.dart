@@ -45,6 +45,85 @@ enum BookShelfFilter {
   finished,
 }
 
+/// Kiểu âm thanh lật trang sách thật (3 mẫu thu âm trực tiếp + chế độ ngẫu nhiên).
+enum BookFlipSoundStyle {
+  style1,
+  style2,
+  style3,
+  random,
+}
+
+extension BookFlipSoundStyleX on BookFlipSoundStyle {
+  String get labelVi {
+    switch (this) {
+      case BookFlipSoundStyle.style1:
+        return 'Giấy nhẹ (Âm 1)';
+      case BookFlipSoundStyle.style2:
+        return 'Sách chuẩn (Âm 2)';
+      case BookFlipSoundStyle.style3:
+        return 'Giấy dày (Âm 3)';
+      case BookFlipSoundStyle.random:
+        return 'Ngẫu nhiên';
+    }
+  }
+
+  String get shortLabelVi {
+    switch (this) {
+      case BookFlipSoundStyle.style1:
+        return 'Âm 1';
+      case BookFlipSoundStyle.style2:
+        return 'Âm 2';
+      case BookFlipSoundStyle.style3:
+        return 'Âm 3';
+      case BookFlipSoundStyle.random:
+        return 'Ngẫu nhiên';
+    }
+  }
+
+  String get storageValue {
+    switch (this) {
+      case BookFlipSoundStyle.style1:
+        return 'style1';
+      case BookFlipSoundStyle.style2:
+        return 'style2';
+      case BookFlipSoundStyle.style3:
+        return 'style3';
+      case BookFlipSoundStyle.random:
+        return 'random';
+    }
+  }
+
+  int get nativeStyleIndex {
+    switch (this) {
+      case BookFlipSoundStyle.style1:
+        return 0;
+      case BookFlipSoundStyle.style2:
+        return 1;
+      case BookFlipSoundStyle.style3:
+        return 2;
+      case BookFlipSoundStyle.random:
+        return -1;
+    }
+  }
+
+  static BookFlipSoundStyle fromStorage(Object? raw) {
+    if (raw is BookFlipSoundStyle) return raw;
+    if (raw is String) {
+      switch (raw.trim().toLowerCase()) {
+        case 'style1':
+          return BookFlipSoundStyle.style1;
+        case 'style2':
+          return BookFlipSoundStyle.style2;
+        case 'style3':
+          return BookFlipSoundStyle.style3;
+        case 'random':
+          return BookFlipSoundStyle.random;
+      }
+    }
+    return BookFlipSoundStyle.style1;
+  }
+}
+
 /// Thông tin tiến độ đọc và ghi chú của một cuốn sách.
 class BookProgressInfo {
   final int totalPages;

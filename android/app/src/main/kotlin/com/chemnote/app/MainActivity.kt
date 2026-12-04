@@ -104,9 +104,8 @@ class MainActivity : FlutterActivity() {
 
     private var pageFlipSoundPool: SoundPool? = null
     private val forwardFlipSoundIds = IntArray(3) { 0 }
-    private var backwardFlipSoundId: Int = 0
+    private val flipStyleRawResIds = IntArray(3) { 0 }
     private val forwardFlipPcmBuffers = arrayOfNulls<ShortArray>(3)
-    private var backwardFlipPcmBuffer: ShortArray? = null
     private val loadedFlipSoundIds = Collections.synchronizedSet(HashSet<Int>())
     private var pageFlipPreloadStarted: Boolean = false
     private var pageFlipVariantCursor: Int = 0
@@ -352,7 +351,10 @@ class MainActivity : FlutterActivity() {
                         val intensity = (call.argument<Double>("intensity") ?: 1.0)
                             .toFloat()
                             .coerceIn(0.35f, 1.5f)
-                        result.success(handlePlayPageFlipSound(forward, volume, intensity))
+                        val styleIndex = call.argument<Int>("styleIndex") ?: 0
+                        result.success(
+                            handlePlayPageFlipSound(forward, volume, intensity, styleIndex)
+                        )
                     }
                     "ttsSpeak" -> {
                         val text = call.argument<String>("text") ?: ""
@@ -1585,10 +1587,10 @@ class MainActivity : FlutterActivity() {
 
     private val pageFlipVariants = arrayOf(
         PaperFlipVariant(
-            rawResName = "page_flip_real_0",
-            fileName = "page_flip_fwd_v3_0.wav",
+            rawResName = "page_flip_style_1",
+            fileName = "page_flip_style_1.wav",
             seed = 104729L,
-            durationMs = 510,
+            durationMs = 565,
             reverse = false,
             fStart = 1920.0,
             fMid = 680.0,
@@ -1598,10 +1600,10 @@ class MainActivity : FlutterActivity() {
             thumpHz = 245.0,
         ),
         PaperFlipVariant(
-            rawResName = "page_flip_real_1",
-            fileName = "page_flip_fwd_v3_1.wav",
+            rawResName = "page_flip_style_2",
+            fileName = "page_flip_style_2.wav",
             seed = 224737L,
-            durationMs = 460,
+            durationMs = 743,
             reverse = false,
             fStart = 1820.0,
             fMid = 640.0,
@@ -1611,10 +1613,10 @@ class MainActivity : FlutterActivity() {
             thumpHz = 225.0,
         ),
         PaperFlipVariant(
-            rawResName = "page_flip_real_2",
-            fileName = "page_flip_fwd_v3_2.wav",
+            rawResName = "page_flip_style_3",
+            fileName = "page_flip_style_3.wav",
             seed = 350377L,
-            durationMs = 500,
+            durationMs = 1094,
             reverse = false,
             fStart = 2040.0,
             fMid = 730.0,
@@ -1622,19 +1624,6 @@ class MainActivity : FlutterActivity() {
             qSweep = 1.95,
             flutterHz = 32.5,
             thumpHz = 265.0,
-        ),
-        PaperFlipVariant(
-            rawResName = "page_flip_real_back",
-            fileName = "page_flip_back_v3.wav",
-            seed = 499796L,
-            durationMs = 360,
-            reverse = true,
-            fStart = 1680.0,
-            fMid = 820.0,
-            fEnd = 1340.0,
-            qSweep = 1.80,
-            flutterHz = 34.0,
-            thumpHz = 275.0,
         ),
     )
 
@@ -1734,12 +1723,9 @@ class MainActivity : FlutterActivity() {
                     synchronized(pageFlipLock) {
                         if (isActivityDestroyed || pageFlipSoundPool !== pool) {
                             aborted = true
-                        } else {
-                            if (variant.reverse) {
-                                backwardFlipPcmBuffer = pcm
-                            } else if (i < forwardFlipPcmBuffers.size) {
-                                forwardFlipPcmBuffers[i] = pcm
-                            }
+                        } else if (i < forwardFlipPcmBuffers.size) {
+                            flipStyleRawResIds[i] = resId
+                            forwardFlipPcmBuffers[i] = pcm
                         }
                     }
                     if (aborted) break
@@ -1772,12 +1758,8 @@ class MainActivity : FlutterActivity() {
                                     0
                                 }
                             }.getOrDefault(0)
-                            if (soundId > 0) {
-                                if (variant.reverse) {
-                                    backwardFlipSoundId = soundId
-                                } else if (i < forwardFlipSoundIds.size) {
-                                    forwardFlipSoundIds[i] = soundId
-                                }
+                            if (soundId > 0 && i < forwardFlipSoundIds.size) {
+                                forwardFlipSoundIds[i] = soundId
                             }
                         }
                     }
@@ -1793,44 +1775,41 @@ class MainActivity : FlutterActivity() {
         forward: Boolean,
         volume: Float,
         intensity: Float,
+        styleIndex: Int = 0,
     ): Boolean {
         if (volume <= 0.001f || isActivityDestroyed) return false
         ensurePageFlipSoundsPreloaded()
 
-        val effectiveVol = (volume * (0.90f + 0.10f * intensity)).coerceIn(0.02f, 1.0f)
-        val jitter = 0.97f + pageFlipRandom.nextFloat() * 0.06f
+        val effectiveVol = (volume * (0.92f + 0.08f * intensity)).coerceIn(0.02f, 1.0f)
+        val jitter = 0.98f + pageFlipRandom.nextFloat() * 0.04f
         val directionOffset = if (forward) 0f else 0.02f
-        val intensityOffset = (intensity - 1.0f) * 0.03f
-        val rate = (jitter + directionOffset + intensityOffset).coerceIn(0.94f, 1.08f)
+        val rate = (jitter + directionOffset).coerceIn(0.96f, 1.05f)
 
         val pool: SoundPool?
         val soundId: Int
         var pcmBuffer: ShortArray?
         val chosenVariantIndex: Int
+        val cachedResId: Int
         synchronized(pageFlipLock) {
             pool = pageFlipSoundPool
-            if (!forward) {
-                chosenVariantIndex = pageFlipVariants.lastIndex
-                soundId = if (backwardFlipSoundId > 0 && loadedFlipSoundIds.contains(backwardFlipSoundId)) {
-                    backwardFlipSoundId
-                } else {
-                    pickLoadedFlipSoundId(forward = false)
-                }
-                pcmBuffer = backwardFlipPcmBuffer ?: forwardFlipPcmBuffers[0]
+            val count = pageFlipVariants.size
+            val idx = if (styleIndex < 0) {
+                // Chế độ Ngẫu nhiên: xoay đều qua cả 3 kiểu âm thanh thật
+                val nextIdx = pageFlipVariantCursor % count
+                pageFlipVariantCursor = (nextIdx + 1) % count
+                nextIdx
             } else {
-                val count = forwardFlipSoundIds.size
-                val idx = pageFlipVariantCursor % count
-                pageFlipVariantCursor = (idx + 1) % count
-                chosenVariantIndex = idx
-                val directId = forwardFlipSoundIds[idx]
-                soundId = if (directId > 0 && loadedFlipSoundIds.contains(directId)) {
-                    directId
-                } else {
-                    pickLoadedFlipSoundId(forward = true)
-                }
-                pcmBuffer = forwardFlipPcmBuffers[idx]
-                    ?: forwardFlipPcmBuffers.firstOrNull { it != null }
+                styleIndex.coerceIn(0, count - 1)
             }
+            chosenVariantIndex = idx
+            cachedResId = flipStyleRawResIds[idx]
+            val directId = forwardFlipSoundIds[idx]
+            soundId = if (directId > 0 && loadedFlipSoundIds.contains(directId)) {
+                directId
+            } else {
+                0
+            }
+            pcmBuffer = forwardFlipPcmBuffers[idx]
         }
 
         if (pool != null && soundId > 0) {
@@ -1845,13 +1824,12 @@ class MainActivity : FlutterActivity() {
         }
 
         val chosenVariant = pageFlipVariants[chosenVariantIndex.coerceIn(0, pageFlipVariants.lastIndex)]
+        val resolvedResId = if (cachedResId != 0) cachedResId else resolveRawFlipResId(chosenVariant.rawResName)
         val readyPcm = pcmBuffer ?: run {
-            val resId = resolveRawFlipResId(chosenVariant.rawResName)
-            val fresh = loadRawWavPcm(resId) ?: synthesizePaperFlipPcm(chosenVariant)
+            val fresh = loadRawWavPcm(resolvedResId) ?: synthesizePaperFlipPcm(chosenVariant)
             synchronized(pageFlipLock) {
-                if (chosenVariant.reverse) {
-                    backwardFlipPcmBuffer = fresh
-                } else if (chosenVariantIndex < forwardFlipPcmBuffers.size) {
+                if (chosenVariantIndex < forwardFlipPcmBuffers.size) {
+                    flipStyleRawResIds[chosenVariantIndex] = resolvedResId
                     forwardFlipPcmBuffers[chosenVariantIndex] = fresh
                 }
             }
@@ -1860,6 +1838,7 @@ class MainActivity : FlutterActivity() {
 
         return playPcmViaAudioTrackWithMediaFallback(
             variant = chosenVariant,
+            rawResId = resolvedResId,
             pcm = readyPcm,
             volume = effectiveVol,
             rate = rate,
@@ -1868,6 +1847,7 @@ class MainActivity : FlutterActivity() {
 
     private fun playPcmViaAudioTrackWithMediaFallback(
         variant: PaperFlipVariant,
+        rawResId: Int,
         pcm: ShortArray,
         volume: Float,
         rate: Float,
@@ -1913,8 +1893,8 @@ class MainActivity : FlutterActivity() {
                     }
                     if (offset > 0) {
                         playedViaTrack = true
-                        val playbackMs = ((pcm.size.toLong() * 1000L) / targetRate.toLong()) + 120L
-                        Thread.sleep(playbackMs.coerceIn(320L, 750L))
+                        val playbackMs = ((pcm.size.toLong() * 1000L) / targetRate.toLong()) + 140L
+                        Thread.sleep(playbackMs.coerceIn(320L, 1450L))
                     }
                 }
             } catch (_: Exception) {
@@ -1930,7 +1910,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
             if (!playedViaTrack && !isActivityDestroyed) {
-                playWavViaOneShotMediaPlayer(variant, pcm, volume)
+                playWavViaOneShotMediaPlayer(variant, rawResId, pcm, volume)
             }
         }.start()
         return true
@@ -1938,6 +1918,7 @@ class MainActivity : FlutterActivity() {
 
     private fun playWavViaOneShotMediaPlayer(
         variant: PaperFlipVariant,
+        rawResId: Int,
         pcm: ShortArray,
         volume: Float,
     ) {
@@ -1951,7 +1932,7 @@ class MainActivity : FlutterActivity() {
                 .build()
             mp.setAudioAttributes(attrs)
 
-            val resId = resolveRawFlipResId(variant.rawResName)
+            val resId = if (rawResId != 0) rawResId else resolveRawFlipResId(variant.rawResName)
             var configured = false
             if (resId != 0) {
                 val afd = runCatching { resources.openRawResourceFd(resId) }.getOrNull()
@@ -1996,26 +1977,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun pickLoadedFlipSoundId(forward: Boolean): Int {
-        if (!forward) {
-            if (backwardFlipSoundId > 0 && loadedFlipSoundIds.contains(backwardFlipSoundId)) {
-                return backwardFlipSoundId
-            }
-        }
-        val count = forwardFlipSoundIds.size
-        for (attempt in 0 until count) {
-            val idx = (pageFlipVariantCursor + attempt) % count
-            val candidate = forwardFlipSoundIds[idx]
-            if (candidate > 0 && loadedFlipSoundIds.contains(candidate)) {
-                return candidate
-            }
-        }
-        if (backwardFlipSoundId > 0 && loadedFlipSoundIds.contains(backwardFlipSoundId)) {
-            return backwardFlipSoundId
-        }
-        return 0
-    }
-
     private fun releasePageFlipSoundPool() {
         synchronized(pageFlipLock) {
             runCatching { pageFlipSoundPool?.release() }
@@ -2023,11 +1984,12 @@ class MainActivity : FlutterActivity() {
             for (i in forwardFlipSoundIds.indices) {
                 forwardFlipSoundIds[i] = 0
             }
+            for (i in flipStyleRawResIds.indices) {
+                flipStyleRawResIds[i] = 0
+            }
             for (i in forwardFlipPcmBuffers.indices) {
                 forwardFlipPcmBuffers[i] = null
             }
-            backwardFlipSoundId = 0
-            backwardFlipPcmBuffer = null
             loadedFlipSoundIds.clear()
             pageFlipPreloadStarted = false
         }

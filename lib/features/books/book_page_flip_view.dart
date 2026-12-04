@@ -3,14 +3,24 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
-/// 144Hz portrait-first book page-flip reader & annotation viewport optimized
-/// for Huawei MatePad 11.5"S (144Hz PaperMatte, M-Pencil 3 NearLink).
+/// 144Hz book page-flip reader & annotation viewport optimized for Huawei
+/// MatePad 11.5"S (144Hz PaperMatte, M-Pencil 3 NearLink).
 ///
-/// Renders each page inside a tactile book block with subtle stacked paper
-/// edges, realistic 3D/curl page turns driven solely by lightweight transforms
-/// and custom painters (never rebuilding the heavy ink canvas during flips),
-/// zero gesture conflict with M-Pencil 3 stylus input, per-page pinch-to-zoom,
-/// and synchronized page-flip sound triggers.
+/// Supports both:
+/// - **Portrait single-page mode** (`isTwoPageSpread: false`): tactile stacked
+///   paper edges, realistic 3D leaf-turn physics with cylindrical paper-arch
+///   lighting, zero gesture conflict with M-Pencil 3 stylus input, and per-page
+///   pinch-to-zoom.
+/// - **Landscape two-page open-book spread** (`isTwoPageSpread: true`): authentic
+///   hardcover board rim, outer left/right stacked paper thickness, central
+///   binding spine gutter, and true 2-phase spine-hinged 3D leaf-turn animation
+///   (`0° -> -90°` lifting right leaf + `+90° -> 0°` settling back of leaf onto
+///   left half).
+///
+/// When `isTwoPageSpread == true`, [pageController] is indexed in spread units
+/// (`spreadIndex = currentPageIndex ~/ 2`, total spreads = `(pageCount + 1) ~/ 2`),
+/// while [onPageChanged] always reports the actual page index (`spreadIndex * 2`,
+/// clamped to `0 .. pageCount - 1`).
 class BookPageFlipView extends StatefulWidget {
   final PageController pageController;
   final int pageCount;
@@ -19,11 +29,15 @@ class BookPageFlipView extends StatefulWidget {
   final bool allowTapEdgeFlip;
   final bool isDarkBackdrop;
   final bool fillViewport;
+  final bool isTwoPageSpread;
+  final bool showBottomBar;
   final Color? customBackdropColor;
   final Color? pageReadingTintColor;
+  final Color? paperSurfaceColor;
   final ValueChanged<int> onPageChanged;
   final void Function(bool forward, double velocityIntensity)?
       onFlipSoundTrigger;
+  final VoidCallback? onCenterTap;
   final Widget Function(BuildContext context, int pageIndex) pageBuilder;
   final Size Function(int pageIndex) pageSizeForIndex;
 
@@ -36,10 +50,14 @@ class BookPageFlipView extends StatefulWidget {
     required this.allowTapEdgeFlip,
     required this.isDarkBackdrop,
     this.fillViewport = false,
+    this.isTwoPageSpread = false,
+    this.showBottomBar = false,
     this.customBackdropColor,
     this.pageReadingTintColor,
+    this.paperSurfaceColor,
     required this.onPageChanged,
     this.onFlipSoundTrigger,
+    this.onCenterTap,
     required this.pageBuilder,
     required this.pageSizeForIndex,
   });
@@ -58,7 +76,9 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   static const double _minZoomScale = 1.0;
   static const double _maxZoomScale = 4.0;
   static const int _maxCachedControllerDistance = 3;
-  static const Duration _pageTurnDuration = Duration(milliseconds: 360);
+  static const double _perspectiveDepth = 0.00145;
+  static const double _hardcoverRimWidth = 3.5;
+  static const Duration _pageTurnDuration = Duration(milliseconds: 420);
 
   final Map<int, TransformationController> _zoomControllers =
       <int, TransformationController>{};
@@ -67,8 +87,16 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   final ValueNotifier<bool> _isPinchingNotifier = ValueNotifier<bool>(false);
   late final Listenable _zoomOrPinchListenable;
 
+  // Cached rendered half-page subtrees for 144fps two-page leaf turns so
+  // `pageBuilder` is never rebuilt on every PageController tick.
+  final Map<int, Widget> _spreadPageWidgetCache = <int, Widget>{};
+  double _cachedSpreadHalfW = -1.0;
+  double _cachedSpreadHalfH = -1.0;
+
   late int _activePageIndex;
   late int _lastReportedPageIndex;
+  late int _activeSpreadIndex;
+  late int _lastReportedSpreadIndex;
 
   // Scroll velocity tracking for realistic flip sound intensity (0.65..1.25).
   DateTime? _lastScrollUpdateAt;
@@ -87,6 +115,21 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   Matrix4? _pinchBaseMatrix;
   Size _lastViewportSize = Size.zero;
 
+  int get _spreadCount =>
+      widget.pageCount <= 0 ? 0 : math.max(1, (widget.pageCount + 1) ~/ 2);
+
+  int _spreadIndexForPage(int pageIndex) {
+    if (_spreadCount <= 1) return 0;
+    return (_clampedPageIndex(pageIndex) ~/ 2)
+        .clamp(0, _spreadCount - 1)
+        .toInt();
+  }
+
+  int _pageIndexForSpread(int spreadIndex) {
+    if (widget.pageCount <= 0) return 0;
+    return (spreadIndex * 2).clamp(0, widget.pageCount - 1).toInt();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -96,6 +139,8 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     ]);
     _activePageIndex = _clampedPageIndex(widget.currentPageIndex);
     _lastReportedPageIndex = _activePageIndex;
+    _activeSpreadIndex = _spreadIndexForPage(_activePageIndex);
+    _lastReportedSpreadIndex = _activeSpreadIndex;
     _zoomResetAnimController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 200),
@@ -106,9 +151,17 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   void didUpdateWidget(covariant BookPageFlipView oldWidget) {
     super.didUpdateWidget(oldWidget);
 
-    if (widget.pageController != oldWidget.pageController) {
+    // Clear spread half-page cache whenever parent rebuilds BookPageFlipView so
+    // any updated theme, typography, bookmark, or reflow reflects immediately
+    // while keeping 100% cache hits across 144Hz PageController ticks.
+    _spreadPageWidgetCache.clear();
+
+    if (widget.pageController != oldWidget.pageController ||
+        widget.isTwoPageSpread != oldWidget.isTwoPageSpread) {
       _activePageIndex = _clampedPageIndex(widget.currentPageIndex);
       _lastReportedPageIndex = _activePageIndex;
+      _activeSpreadIndex = _spreadIndexForPage(_activePageIndex);
+      _lastReportedSpreadIndex = _activeSpreadIndex;
       _recentScrollVelocityPxPerSec = 0.0;
       _lastScrollUpdateAt = null;
       _clearPinchTracking();
@@ -120,16 +173,26 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     if (widget.pageCount != oldWidget.pageCount) {
       _activePageIndex = _clampedPageIndex(widget.currentPageIndex);
       _lastReportedPageIndex = _activePageIndex;
+      _activeSpreadIndex = _spreadIndexForPage(_activePageIndex);
+      _lastReportedSpreadIndex = _activeSpreadIndex;
       _evictDistantZoomControllers(_activePageIndex);
       _syncZoomStateForPage(_activePageIndex);
     } else if (widget.currentPageIndex != oldWidget.currentPageIndex) {
       final int clamped = _clampedPageIndex(widget.currentPageIndex);
+      final int clampedSpread = _spreadIndexForPage(clamped);
       _activePageIndex = clamped;
+      _activeSpreadIndex = clampedSpread;
       _evictDistantZoomControllers(clamped);
       _syncZoomStateForPage(clamped);
-      final int? controllerPage = _settledControllerPage();
-      if (controllerPage == clamped) {
+      final int? controllerSlot = _settledControllerPage();
+      if (widget.isTwoPageSpread) {
+        if (controllerSlot == clampedSpread) {
+          _lastReportedSpreadIndex = clampedSpread;
+          _lastReportedPageIndex = clamped;
+        }
+      } else if (controllerSlot == clamped) {
         _lastReportedPageIndex = clamped;
+        _lastReportedSpreadIndex = clampedSpread;
       }
     }
 
@@ -144,6 +207,7 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
       ..removeListener(_onZoomResetTick)
       ..dispose();
     _disposeAllZoomControllers();
+    _spreadPageWidgetCache.clear();
     _isZoomedInNotifier.dispose();
     _isPinchingNotifier.dispose();
     super.dispose();
@@ -193,6 +257,12 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   }
 
   void _syncZoomStateForPage(int pageIndex) {
+    if (widget.isTwoPageSpread) {
+      if (_isZoomedInNotifier.value) {
+        _isZoomedInNotifier.value = false;
+      }
+      return;
+    }
     final TransformationController? controller = _zoomControllers[pageIndex];
     final bool zoomed = controller != null &&
         controller.value.getMaxScaleOnAxis() > _zoomThreshold;
@@ -292,7 +362,7 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   }
 
   void _handleTouchPointerDown(PointerDownEvent event) {
-    if (!widget.canSwipeFlip) return;
+    if (!widget.canSwipeFlip || widget.isTwoPageSpread) return;
     if (event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus) {
       return;
@@ -396,26 +466,33 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     return false;
   }
 
+  double _consumeFlipSoundIntensity() {
+    final double intensity = _recentScrollVelocityPxPerSec > 0.0
+        ? (0.65 + (_recentScrollVelocityPxPerSec / 3800.0) * 0.60)
+            .clamp(0.65, 1.25)
+            .toDouble()
+        : 0.92;
+    _recentScrollVelocityPxPerSec = 0.0;
+    return intensity;
+  }
+
   void _handlePageChanged(int newIndex) {
     if (newIndex == _lastReportedPageIndex) {
       if (_activePageIndex != newIndex && mounted) {
         setState(() {
           _activePageIndex = newIndex;
+          _activeSpreadIndex = _spreadIndexForPage(newIndex);
         });
       }
       return;
     }
 
     final bool forward = newIndex > _lastReportedPageIndex;
-    final double intensity = _recentScrollVelocityPxPerSec > 0.0
-        ? (0.65 + (_recentScrollVelocityPxPerSec / 3800.0) * 0.60)
-            .clamp(0.65, 1.25)
-            .toDouble()
-        : 0.92;
+    final double intensity = _consumeFlipSoundIntensity();
 
     final int previousIndex = _lastReportedPageIndex;
     _lastReportedPageIndex = newIndex;
-    _recentScrollVelocityPxPerSec = 0.0;
+    _lastReportedSpreadIndex = _spreadIndexForPage(newIndex);
 
     // Reset zoom on the page we just left so revisiting it starts fitted cleanly.
     final TransformationController? previousController =
@@ -428,9 +505,11 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     if (mounted) {
       setState(() {
         _activePageIndex = newIndex;
+        _activeSpreadIndex = _lastReportedSpreadIndex;
       });
     } else {
       _activePageIndex = newIndex;
+      _activeSpreadIndex = _lastReportedSpreadIndex;
     }
     _evictDistantZoomControllers(newIndex);
     _syncZoomStateForPage(newIndex);
@@ -439,10 +518,54 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
     widget.onFlipSoundTrigger?.call(forward, intensity);
   }
 
+  void _handleSpreadChanged(int newSpreadIndex) {
+    final int clampedSpread =
+        newSpreadIndex.clamp(0, math.max(0, _spreadCount - 1)).toInt();
+    final int mappedPage = _pageIndexForSpread(clampedSpread);
+
+    if (clampedSpread == _lastReportedSpreadIndex) {
+      if ((_activeSpreadIndex != clampedSpread ||
+              _activePageIndex != mappedPage) &&
+          mounted) {
+        setState(() {
+          _activeSpreadIndex = clampedSpread;
+          _activePageIndex = mappedPage;
+        });
+      }
+      return;
+    }
+
+    final bool forward = clampedSpread > _lastReportedSpreadIndex;
+    final double intensity = _consumeFlipSoundIntensity();
+
+    _lastReportedSpreadIndex = clampedSpread;
+    _lastReportedPageIndex = mappedPage;
+
+    if (mounted) {
+      setState(() {
+        _activeSpreadIndex = clampedSpread;
+        _activePageIndex = mappedPage;
+      });
+    } else {
+      _activeSpreadIndex = clampedSpread;
+      _activePageIndex = mappedPage;
+    }
+
+    widget.onPageChanged(mappedPage);
+    widget.onFlipSoundTrigger?.call(forward, intensity);
+  }
+
+  bool get _canGoPrev =>
+      widget.isTwoPageSpread ? _activeSpreadIndex > 0 : _activePageIndex > 0;
+
+  bool get _canGoNext => widget.isTwoPageSpread
+      ? _activeSpreadIndex < _spreadCount - 1
+      : _activePageIndex < widget.pageCount - 1;
+
   void _goToPreviousPage() {
     if (!widget.pageController.hasClients) return;
-    if (_activePageIndex <= 0) return;
-    if (_isZoomedInNotifier.value) {
+    if (!_canGoPrev) return;
+    if (!widget.isTwoPageSpread && _isZoomedInNotifier.value) {
       _resetActiveZoom(immediate: true);
     }
     widget.pageController.previousPage(
@@ -453,8 +576,8 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
 
   void _goToNextPage() {
     if (!widget.pageController.hasClients) return;
-    if (_activePageIndex >= widget.pageCount - 1) return;
-    if (_isZoomedInNotifier.value) {
+    if (!_canGoNext) return;
+    if (!widget.isTwoPageSpread && _isZoomedInNotifier.value) {
       _resetActiveZoom(immediate: true);
     }
     widget.pageController.nextPage(
@@ -515,6 +638,14 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
                     : 540.0;
                 _lastViewportSize = Size(viewportW, viewportH);
 
+                if (widget.isTwoPageSpread) {
+                  return _buildTwoPageSpreadViewport(
+                    context,
+                    viewportW,
+                    viewportH,
+                  );
+                }
+
                 return Listener(
                   behavior: HitTestBehavior.translucent,
                   onPointerDown: _handleTouchPointerDown,
@@ -569,10 +700,499 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
               },
             ),
           ),
-          _buildBottomReadingBar(),
+          if (widget.showBottomBar) _buildBottomReadingBar(),
         ],
       ),
     );
+  }
+
+  /// Landscape two-page physical open-book viewport with 2-phase spine-hinged
+  /// 3D leaf-turn animation driven at 144fps by [widget.pageController].
+  Widget _buildTwoPageSpreadViewport(
+    BuildContext context,
+    double viewportWidth,
+    double viewportHeight,
+  ) {
+    final int totalSpreads = _spreadCount;
+    final bool isDarkChrome = _effectiveDarkChrome;
+
+    const double outerPadX = 10.0;
+    const double outerPadY = 8.0;
+
+    final double maxBoardW = math.max(40.0, viewportWidth - outerPadX * 2.0);
+    final double maxBoardH = math.max(40.0, viewportHeight - outerPadY * 2.0);
+    final double boardInnerW =
+        math.max(24.0, maxBoardW - _hardcoverRimWidth * 2.0);
+    final double boardInnerH =
+        math.max(24.0, maxBoardH - _hardcoverRimWidth * 2.0);
+
+    // Reserve stable outer stack slots so the open book frame never jitters
+    // horizontally while leaf thickness shifts across pages.
+    const double stackSlotWidth = 6.0;
+    final double pagesAreaW =
+        math.max(12.0, boardInnerW - stackSlotWidth * 2.0);
+    final double halfW = pagesAreaW / 2.0;
+    final double halfH = boardInnerH;
+
+    if ((_cachedSpreadHalfW - halfW).abs() > 0.5 ||
+        (_cachedSpreadHalfH - halfH).abs() > 0.5) {
+      _spreadPageWidgetCache.clear();
+      _cachedSpreadHalfW = halfW;
+      _cachedSpreadHalfH = halfH;
+    }
+
+    final Color boardColor = isDarkChrome
+        ? const Color(0xFF2B211A)
+        : const Color(0xFF6B5340);
+    final Color boardBorderColor = isDarkChrome
+        ? const Color(0xFF42342A)
+        : const Color(0xFF8A6E56);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        // Layer 1: Stationary open-book frame + 144fps 2-phase 3D turning leaf.
+        AnimatedBuilder(
+          animation: widget.pageController,
+          builder: (BuildContext ctx, Widget? _) {
+            final double maxSpreadDouble =
+                math.max(0, totalSpreads - 1).toDouble();
+            final double rawSpread = (widget.pageController.hasClients &&
+                    widget.pageController.position.haveDimensions)
+                ? (widget.pageController.page ?? _activeSpreadIndex.toDouble())
+                    .clamp(0.0, maxSpreadDouble)
+                    .toDouble()
+                : _activeSpreadIndex
+                    .toDouble()
+                    .clamp(0.0, maxSpreadDouble)
+                    .toDouble();
+
+            final int baseSpread = rawSpread
+                .floor()
+                .clamp(0, math.max(0, totalSpreads - 1))
+                .toInt();
+            final double t = (rawSpread - baseSpread).clamp(0.0, 1.0).toDouble();
+
+            final bool canTurnForward = baseSpread + 1 < totalSpreads;
+            final bool isSettledBase = t < 0.001 || !canTurnForward;
+            final bool isSettledNext = t > 0.999 && canTurnForward;
+            final int displaySpread =
+                isSettledNext ? baseSpread + 1 : baseSpread;
+
+            final int leftPagesTurned =
+                (displaySpread * 2).clamp(0, widget.pageCount).toInt();
+            final int rightPagesRemaining =
+                (widget.pageCount - (displaySpread * 2 + 2))
+                    .clamp(0, widget.pageCount)
+                    .toInt();
+            final double leftStackW = _stackWidthForPages(
+              leftPagesTurned,
+              widget.pageCount,
+            ).clamp(0.0, stackSlotWidth).toDouble();
+            final double rightStackW = _stackWidthForPages(
+              rightPagesRemaining,
+              widget.pageCount,
+            ).clamp(0.0, stackSlotWidth).toDouble();
+
+            _evictDistantSpreadCache(baseSpread * 2);
+
+            Widget bookInnerContent;
+            if (isSettledBase || isSettledNext) {
+              final int leftIdx = displaySpread * 2;
+              final int rightIdx = leftIdx + 1;
+              bookInnerContent = Stack(
+                fit: StackFit.expand,
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: halfW,
+                        height: halfH,
+                        child: _getOrBuildSpreadHalfPage(
+                          ctx,
+                          leftIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: true,
+                        ),
+                      ),
+                      SizedBox(
+                        width: halfW,
+                        height: halfH,
+                        child: _getOrBuildSpreadHalfPage(
+                          ctx,
+                          rightIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: false,
+                        ),
+                      ),
+                    ],
+                  ),
+                  IgnorePointer(
+                    child: _BookSpineGutterOverlay(
+                      isDarkBackdrop: isDarkChrome,
+                    ),
+                  ),
+                ],
+              );
+            } else {
+              // Active 2-phase spine-hinged 3D leaf turn across center spine!
+              final int oldLeftIdx = baseSpread * 2;
+              final int oldRightIdx = oldLeftIdx + 1;
+              final int newLeftIdx = (baseSpread + 1) * 2;
+              final int newRightIdx = newLeftIdx + 1;
+
+              final bool isPhase1 = t <= 0.5;
+              final double phase1 = (t / 0.5).clamp(0.0, 1.0).toDouble();
+              final double phase2 =
+                  ((t - 0.5) / 0.5).clamp(0.0, 1.0).toDouble();
+
+              final double rightCastOpacity =
+                  ((1.0 - t) * 0.42).clamp(0.0, 0.42).toDouble();
+              final double leftCastOpacity = isPhase1
+                  ? 0.0
+                  : ((1.0 - phase2) * 0.36).clamp(0.0, 0.36).toDouble();
+
+              Widget turningLeaf;
+              if (isPhase1) {
+                // Phase 1 (0° -> -90°): right leaf lifts cleanly off right side
+                // around the exact center spine (Alignment.centerLeft).
+                final double angle = -phase1 * (math.pi / 2.0);
+                final double archScaleY =
+                    1.0 + 0.022 * math.sin(phase1 * math.pi);
+                final Matrix4 leafMatrix = Matrix4.identity()
+                  ..setEntry(3, 2, _perspectiveDepth)
+                  ..rotateY(angle)
+                  ..multiply(Matrix4.diagonal3Values(1.0, archScaleY, 1.0));
+
+                turningLeaf = Positioned(
+                  left: halfW,
+                  top: 0.0,
+                  width: halfW,
+                  height: halfH,
+                  child: Transform(
+                    alignment: Alignment.centerLeft,
+                    transform: leafMatrix,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _getOrBuildSpreadHalfPage(
+                          ctx,
+                          oldRightIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: false,
+                        ),
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _RealisticLeafLightingPainter(
+                              bendProgress: phase1,
+                              hingeOnLeft: true,
+                              isDarkBackdrop: isDarkChrome,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              } else {
+                // Phase 2 (+90° -> 0°): back of the turned leaf (next spread's
+                // left page) settles smoothly down onto the left half around
+                // the exact center spine (Alignment.centerRight).
+                final double angle = (1.0 - phase2) * (math.pi / 2.0);
+                final double archScaleY =
+                    1.0 + 0.022 * math.sin(phase2 * math.pi);
+                final Matrix4 leafMatrix = Matrix4.identity()
+                  ..setEntry(3, 2, _perspectiveDepth)
+                  ..rotateY(angle)
+                  ..multiply(Matrix4.diagonal3Values(1.0, archScaleY, 1.0));
+
+                turningLeaf = Positioned(
+                  left: 0.0,
+                  top: 0.0,
+                  width: halfW,
+                  height: halfH,
+                  child: Transform(
+                    alignment: Alignment.centerRight,
+                    transform: leafMatrix,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _getOrBuildSpreadHalfPage(
+                          ctx,
+                          newLeftIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: true,
+                        ),
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _RealisticLeafLightingPainter(
+                              bendProgress: 1.0 - phase2,
+                              hingeOnLeft: false,
+                              isDarkBackdrop: isDarkChrome,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+
+              bookInnerContent = Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  // Underneath static Left Half (current left page)
+                  Positioned(
+                    left: 0.0,
+                    top: 0.0,
+                    width: halfW,
+                    height: halfH,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _getOrBuildSpreadHalfPage(
+                          ctx,
+                          oldLeftIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: true,
+                        ),
+                        if (leftCastOpacity > 0.004)
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _SpreadHalfCastShadowPainter(
+                                shadowOnRightEdge: true,
+                                shadowOpacity: leftCastOpacity,
+                                progress: phase2,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Underneath static Right Half (next spread's right page)
+                  Positioned(
+                    left: halfW,
+                    top: 0.0,
+                    width: halfW,
+                    height: halfH,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        _getOrBuildSpreadHalfPage(
+                          ctx,
+                          newRightIdx,
+                          halfW,
+                          halfH,
+                          isLeftHalf: false,
+                        ),
+                        if (rightCastOpacity > 0.004)
+                          IgnorePointer(
+                            child: CustomPaint(
+                              painter: _SpreadHalfCastShadowPainter(
+                                shadowOnRightEdge: false,
+                                shadowOpacity: rightCastOpacity,
+                                progress: t,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  // Persistent central spine gutter beneath the turning leaf
+                  IgnorePointer(
+                    child: _BookSpineGutterOverlay(
+                      isDarkBackdrop: isDarkChrome,
+                    ),
+                  ),
+                  // Active 3D spine-hinged leaf
+                  turningLeaf,
+                ],
+              );
+            }
+
+            return Center(
+              child: Container(
+                width: maxBoardW,
+                height: maxBoardH,
+                padding: const EdgeInsets.all(_hardcoverRimWidth),
+                decoration: BoxDecoration(
+                  color: boardColor,
+                  borderRadius: const BorderRadius.all(Radius.circular(5.0)),
+                  border: Border.all(color: boardBorderColor, width: 0.75),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withAlpha(isDarkChrome ? 145 : 68),
+                      blurRadius: 20.0,
+                      spreadRadius: 1.0,
+                      offset: const Offset(0.0, 8.0),
+                    ),
+                    BoxShadow(
+                      color: Colors.black.withAlpha(isDarkChrome ? 80 : 28),
+                      blurRadius: 4.0,
+                      offset: const Offset(0.0, 2.0),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: stackSlotWidth,
+                      height: math.max(12.0, halfH - 4.0),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: leftStackW > 0.0
+                            ? _BookStackEdge(
+                                width: leftStackW,
+                                height: math.max(12.0, halfH - 4.0),
+                                isLeftSide: true,
+                                isDarkBackdrop: isDarkChrome,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                    SizedBox(
+                      width: pagesAreaW,
+                      height: halfH,
+                      child: bookInnerContent,
+                    ),
+                    SizedBox(
+                      width: stackSlotWidth,
+                      height: math.max(12.0, halfH - 4.0),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: rightStackW > 0.0
+                            ? _BookStackEdge(
+                                width: rightStackW,
+                                height: math.max(12.0, halfH - 4.0),
+                                isLeftSide: false,
+                                isDarkBackdrop: isDarkChrome,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+        // Layer 2: Transparent interactive PageView driving smooth 144Hz swipes.
+        NotificationListener<ScrollNotification>(
+          onNotification: _handleScrollNotification,
+          child: PageView.builder(
+            controller: widget.pageController,
+            physics: widget.canSwipeFlip
+                ? const PageScrollPhysics()
+                : const NeverScrollableScrollPhysics(),
+            itemCount: totalSpreads,
+            onPageChanged: _handleSpreadChanged,
+            itemBuilder: (BuildContext _, int __) => widget.onCenterTap == null
+                ? const SizedBox.expand()
+                : GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: widget.onCenterTap,
+                    child: const SizedBox.expand(),
+                  ),
+          ),
+        ),
+        // Layer 3: Subtle left/right edge tap zones when enabled.
+        if (widget.allowTapEdgeFlip) _buildEdgeTapZones(),
+      ],
+    );
+  }
+
+  Widget _getOrBuildSpreadHalfPage(
+    BuildContext context,
+    int pageIndex,
+    double halfW,
+    double halfH, {
+    required bool isLeftHalf,
+  }) {
+    final Widget? cached = _spreadPageWidgetCache[pageIndex];
+    if (cached != null) return cached;
+
+    final Color fallbackPaper = widget.paperSurfaceColor ??
+        (_effectiveDarkChrome
+            ? const Color(0xFF1F1B18)
+            : const Color(0xFFF8F1E1));
+
+    Widget built;
+    if (pageIndex < 0 || pageIndex >= widget.pageCount) {
+      // Clean matching blank trailing back page when pageCount is odd.
+      built = ColoredBox(
+        color: fallbackPaper,
+        child: const SizedBox.expand(),
+      );
+    } else if (widget.fillViewport) {
+      built = SizedBox(
+        width: halfW,
+        height: halfH,
+        child: widget.pageBuilder(context, pageIndex),
+      );
+    } else {
+      final Size rawSize = widget.pageSizeForIndex(pageIndex);
+      final double safePageW = rawSize.width > 1.0 ? rawSize.width : 595.0;
+      final double safePageH = rawSize.height > 1.0 ? rawSize.height : 842.0;
+      built = ColoredBox(
+        color: fallbackPaper,
+        child: SizedBox(
+          width: halfW,
+          height: halfH,
+          child: FittedBox(
+            fit: BoxFit.contain,
+            alignment:
+                isLeftHalf ? Alignment.centerRight : Alignment.centerLeft,
+            child: SizedBox(
+              width: safePageW,
+              height: safePageH,
+              child: widget.pageBuilder(context, pageIndex),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final Color? readingTint = widget.pageReadingTintColor;
+    if (readingTint != null &&
+        pageIndex >= 0 &&
+        pageIndex < widget.pageCount) {
+      built = Stack(
+        fit: StackFit.expand,
+        children: [
+          built,
+          IgnorePointer(
+            child: ColoredBox(color: readingTint),
+          ),
+        ],
+      );
+    }
+
+    final Widget wrapped = KeyedSubtree(
+      key: ValueKey<int>(pageIndex),
+      child: RepaintBoundary(child: built),
+    );
+    _spreadPageWidgetCache[pageIndex] = wrapped;
+    return wrapped;
+  }
+
+  void _evictDistantSpreadCache(int centerPageIndex) {
+    if (_spreadPageWidgetCache.length <= 8) return;
+    final List<int> staleKeys = <int>[];
+    for (final int key in _spreadPageWidgetCache.keys) {
+      if ((key - centerPageIndex).abs() > 6) {
+        staleKeys.add(key);
+      }
+    }
+    for (final int key in staleKeys) {
+      _spreadPageWidgetCache.remove(key);
+    }
   }
 
   Widget _buildBookPageItem(
@@ -760,15 +1380,19 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
           return child!;
         }
 
-        // Leaving page (turning over to the left around the left book spine).
+        // Leaving page (turning over to the left around the left book spine)
+        // with realistic perspective depth, gentle vertical arch lift, and
+        // cylindrical specular paper lighting.
         if (delta < 0.0) {
           final double progress = (-delta).clamp(0.0, 1.0).toDouble();
           final double angle =
-              delta.clamp(-1.0, 0.0).toDouble() * (math.pi * 0.48);
+              delta.clamp(-1.0, 0.0).toDouble() * (math.pi * 0.49);
           final double tuckCompX = progress * viewportWidth * 0.86;
+          final double archScaleY = 1.0 + 0.018 * math.sin(progress * math.pi);
           final Matrix4 perspectiveMatrix = Matrix4.identity()
-            ..setEntry(3, 2, 0.0012)
-            ..rotateY(angle);
+            ..setEntry(3, 2, _perspectiveDepth)
+            ..rotateY(angle)
+            ..multiply(Matrix4.diagonal3Values(1.0, archScaleY, 1.0));
 
           return Transform.translate(
             offset: Offset(tuckCompX, 0.0),
@@ -781,8 +1405,9 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
                   child!,
                   IgnorePointer(
                     child: CustomPaint(
-                      painter: _BookCurlShadowPainter(
-                        progress: progress,
+                      painter: _RealisticLeafLightingPainter(
+                        bendProgress: progress,
+                        hingeOnLeft: true,
                         isDarkBackdrop: isDarkChrome,
                       ),
                     ),
@@ -795,19 +1420,21 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
 
         // Incoming underneath page: stays anchored smoothly underneath while
         // revealed strictly behind the leaving page's turning edge, with a
-        // soft cast shadow sweeping off it.
+        // deeper receding cast shadow sweeping off it.
         final double clampedDelta = delta.clamp(0.0, 1.0).toDouble();
         final double progress = (1.0 - clampedDelta).clamp(0.0, 1.0).toDouble();
         final double translateX = -clampedDelta * viewportWidth * 0.88;
         final double scale =
             (0.975 + 0.025 * progress).clamp(0.975, 1.0).toDouble();
-        final double shadowOpacity =
-            (math.sin(progress * math.pi) * 0.32).clamp(0.0, 0.35).toDouble();
+        final double shadowOpacity = (math.sin(progress * math.pi) * 0.36 +
+                (1.0 - progress) * 0.12)
+            .clamp(0.0, 0.42)
+            .toDouble();
 
-        final double leavingAngle = -progress * (math.pi * 0.48);
+        final double leavingAngle = -progress * (math.pi * 0.49);
         final double leavingSpineScreenX = -progress * viewportWidth * 0.14;
         final double denom =
-            1.0 - 0.0012 * viewportWidth * math.sin(leavingAngle);
+            1.0 - _perspectiveDepth * viewportWidth * math.sin(leavingAngle);
         final double leavingProjectedWidth = denom.abs() > 0.001
             ? (viewportWidth * math.cos(leavingAngle)) / denom
             : 0.0;
@@ -849,8 +1476,8 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   }
 
   Widget _buildEdgeTapZones() {
-    final bool hasPrev = _activePageIndex > 0;
-    final bool hasNext = _activePageIndex < widget.pageCount - 1;
+    final bool hasPrev = _canGoPrev;
+    final bool hasNext = _canGoNext;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -912,8 +1539,8 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
         : ((safeIndex + 1) / widget.pageCount).clamp(0.0, 1.0).toDouble();
     final int percent = (progress * 100.0).round();
 
-    final bool canPrev = safeIndex > 0;
-    final bool canNext = safeIndex < widget.pageCount - 1;
+    final bool canPrev = _canGoPrev;
+    final bool canNext = _canGoNext;
 
     return Material(
       color: barBg,
@@ -964,7 +1591,9 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
             ValueListenableBuilder<bool>(
               valueListenable: _isZoomedInNotifier,
               builder: (BuildContext ctx, bool isZoomedIn, Widget? _) {
-                if (!isZoomedIn) return const SizedBox.shrink();
+                if (!isZoomedIn || widget.isTwoPageSpread) {
+                  return const SizedBox.shrink();
+                }
                 return Padding(
                   padding: const EdgeInsets.only(left: 8.0),
                   child: Material(
@@ -1153,98 +1782,274 @@ class _BookStackEdgePainter extends CustomPainter {
   }
 }
 
-/// Fast 144fps custom painter for the leaving book sheet: paints the spine
-/// crease shadow, curved paper fold specular highlight, and trailing outer
-/// lift shadow synced to `progress` (0.0..1.0).
-class _BookCurlShadowPainter extends CustomPainter {
-  final double progress;
+/// Central binding spine gutter rendered between the left and right pages of
+/// an open two-page book spread: crisp 1.5px dark crease seam, dual smooth
+/// concave spine shadows, and soft paper-arch specular highlights ~18px out.
+class _BookSpineGutterOverlay extends StatelessWidget {
   final bool isDarkBackdrop;
 
-  const _BookCurlShadowPainter({
-    required this.progress,
+  const _BookSpineGutterOverlay({required this.isDarkBackdrop});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      painter: _BookSpineGutterPainter(isDarkBackdrop: isDarkBackdrop),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _BookSpineGutterPainter extends CustomPainter {
+  final bool isDarkBackdrop;
+
+  const _BookSpineGutterPainter({required this.isDarkBackdrop});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0.0 || size.height <= 0.0) return;
+
+    final double centerX = size.width * 0.5;
+    final double gutterHalfW = (size.width * 0.042).clamp(24.0, 44.0).toDouble();
+
+    // Concave left-page inner gutter shadow + gentle arch highlight ~18px left.
+    final Rect leftGutterRect = Rect.fromLTWH(
+      centerX - gutterHalfW,
+      0.0,
+      gutterHalfW,
+      size.height,
+    );
+    final int peakShadowAlpha = isDarkBackdrop ? 145 : 74;
+    final int midShadowAlpha = isDarkBackdrop ? 52 : 24;
+    final int archHighlightAlpha = isDarkBackdrop ? 16 : 38;
+
+    final Paint leftPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          Colors.transparent,
+          const Color(0xFFFFFDF7).withAlpha(archHighlightAlpha),
+          Colors.black.withAlpha(midShadowAlpha),
+          Colors.black.withAlpha(peakShadowAlpha),
+        ],
+        stops: const <double>[0.0, 0.42, 0.78, 1.0],
+      ).createShader(leftGutterRect);
+    canvas.drawRect(leftGutterRect, leftPaint);
+
+    // Concave right-page inner gutter shadow + gentle arch highlight ~18px right.
+    final Rect rightGutterRect = Rect.fromLTWH(
+      centerX,
+      0.0,
+      gutterHalfW,
+      size.height,
+    );
+    final Paint rightPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: <Color>[
+          Colors.black.withAlpha(peakShadowAlpha),
+          Colors.black.withAlpha(midShadowAlpha),
+          const Color(0xFFFFFDF7).withAlpha(archHighlightAlpha),
+          Colors.transparent,
+        ],
+        stops: const <double>[0.0, 0.22, 0.58, 1.0],
+      ).createShader(rightGutterRect);
+    canvas.drawRect(rightGutterRect, rightPaint);
+
+    // Crisp 1.5px center binding crease seam.
+    final Paint seamPaint = Paint()
+      ..color = Colors.black.withAlpha(isDarkBackdrop ? 190 : 108)
+      ..strokeWidth = 1.5;
+    canvas.drawLine(
+      Offset(centerX, 0.0),
+      Offset(centerX, size.height),
+      seamPaint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BookSpineGutterPainter oldDelegate) {
+    return oldDelegate.isDarkBackdrop != isDarkBackdrop;
+  }
+}
+
+/// Video-fidelity 144fps custom painter for an actively turning book leaf:
+/// paints a spine crease shadow along the hinged edge, a cylindrical paper-bend
+/// specular highlight sweeping across the leaf belly, trailing fold shade, and
+/// a crisp bright `1.5px` paper leading edge rim.
+class _RealisticLeafLightingPainter extends CustomPainter {
+  final double bendProgress;
+  final bool hingeOnLeft;
+  final bool isDarkBackdrop;
+
+  const _RealisticLeafLightingPainter({
+    required this.bendProgress,
+    required this.hingeOnLeft,
     required this.isDarkBackdrop,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (progress <= 0.001 || size.width <= 0.0 || size.height <= 0.0) return;
+    if (bendProgress <= 0.001 || size.width <= 0.0 || size.height <= 0.0) {
+      return;
+    }
 
-    final double bendCurve = math.sin(progress * math.pi).clamp(0.0, 1.0).toDouble();
+    final double p = bendProgress.clamp(0.0, 1.0).toDouble();
+    final double bendCurve = math.sin(p * math.pi).clamp(0.0, 1.0).toDouble();
 
-    // 1. Spine crease shadow along the left book spine.
-    final double spineWidth = (size.width * 0.14).clamp(18.0, 72.0).toDouble();
-    final Rect spineRect = Rect.fromLTWH(0.0, 0.0, spineWidth, size.height);
+    // 1. Spine crease shadow along the hinged side.
+    final double spineWidth = (size.width * 0.16).clamp(18.0, 76.0).toDouble();
+    final Rect spineRect = hingeOnLeft
+        ? Rect.fromLTWH(0.0, 0.0, spineWidth, size.height)
+        : Rect.fromLTWH(size.width - spineWidth, 0.0, spineWidth, size.height);
     final int spineAlpha =
-        ((0.08 + bendCurve * 0.24) * 255.0).round().clamp(0, 110).toInt();
+        ((0.08 + bendCurve * 0.26 + p * 0.08) * 255.0).round().clamp(0, 128).toInt();
     final Paint spinePaint = Paint()
       ..shader = LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
+        begin: hingeOnLeft ? Alignment.centerLeft : Alignment.centerRight,
+        end: hingeOnLeft ? Alignment.centerRight : Alignment.centerLeft,
         colors: <Color>[
           Colors.black.withAlpha(spineAlpha),
-          Colors.black.withAlpha((spineAlpha * 0.35).round()),
+          Colors.black.withAlpha((spineAlpha * 0.36).round()),
           Colors.transparent,
         ],
-        stops: const <double>[0.0, 0.45, 1.0],
+        stops: const <double>[0.0, 0.44, 1.0],
       ).createShader(spineRect);
     canvas.drawRect(spineRect, spinePaint);
 
-    // 2. Curved paper-belly specular highlight sweeping smoothly across the sheet.
-    final double bandWidth = (size.width * 0.28).clamp(48.0, 180.0).toDouble();
+    // 2. Cylindrical paper-belly specular highlight sweeping smoothly across
+    //    the turning leaf.
+    final double bandWidth = (size.width * 0.30).clamp(48.0, 190.0).toDouble();
+    final double normalizedPos = (0.84 - p * 0.54).clamp(0.18, 0.88).toDouble();
     final double bandCenterX =
-        size.width * (0.86 - progress * 0.56).clamp(0.18, 0.90).toDouble();
+        hingeOnLeft ? size.width * normalizedPos : size.width * (1.0 - normalizedPos);
     final Rect highlightRect = Rect.fromCenter(
       center: Offset(bandCenterX, size.height * 0.5),
       width: bandWidth,
       height: size.height,
     );
-    final double highlightStrength = isDarkBackdrop ? 0.14 : 0.26;
+    final double highlightStrength = isDarkBackdrop ? 0.16 : 0.30;
     final int highlightAlpha =
-        (bendCurve * highlightStrength * 255.0).round().clamp(0, 96).toInt();
+        ((0.12 + bendCurve * 0.88) * highlightStrength * 255.0)
+            .round()
+            .clamp(0, 108)
+            .toInt();
     final Paint highlightPaint = Paint()
       ..shader = LinearGradient(
         begin: Alignment.centerLeft,
         end: Alignment.centerRight,
         colors: <Color>[
           Colors.transparent,
-          const Color(0xFFFFFBF2).withAlpha(highlightAlpha),
+          const Color(0xFFFFFCF3).withAlpha(highlightAlpha),
           Colors.transparent,
         ],
         stops: const <double>[0.0, 0.5, 1.0],
       ).createShader(highlightRect);
     canvas.drawRect(highlightRect, highlightPaint);
 
-    // 3. Soft lift shading along the turning outer (right) edge.
-    final double edgeWidth = (size.width * 0.10).clamp(16.0, 56.0).toDouble();
-    final Rect edgeRect = Rect.fromLTWH(
-      size.width - edgeWidth,
-      0.0,
-      edgeWidth,
-      size.height,
-    );
+    // 3. Soft trailing curl shade along the outer lifting edge.
+    final double edgeWidth = (size.width * 0.14).clamp(18.0, 68.0).toDouble();
+    final Rect edgeRect = hingeOnLeft
+        ? Rect.fromLTWH(size.width - edgeWidth, 0.0, edgeWidth, size.height)
+        : Rect.fromLTWH(0.0, 0.0, edgeWidth, size.height);
     final int edgeAlpha =
-        ((0.05 + progress * 0.22) * 255.0).round().clamp(0, 90).toInt();
+        ((0.06 + p * 0.24) * 255.0).round().clamp(0, 98).toInt();
     final Paint edgePaint = Paint()
       ..shader = LinearGradient(
-        begin: Alignment.centerLeft,
-        end: Alignment.centerRight,
+        begin: hingeOnLeft ? Alignment.centerLeft : Alignment.centerRight,
+        end: hingeOnLeft ? Alignment.centerRight : Alignment.centerLeft,
         colors: <Color>[
           Colors.transparent,
           Colors.black.withAlpha(edgeAlpha),
         ],
       ).createShader(edgeRect);
     canvas.drawRect(edgeRect, edgePaint);
+
+    // 4. Crisp bright 1.5px paper leading-edge rim catching desk light.
+    final double rimX = hingeOnLeft ? size.width - 0.75 : 0.75;
+    final int rimAlpha =
+        ((0.28 + bendCurve * 0.55) * 255.0).round().clamp(0, 210).toInt();
+    final Paint rimPaint = Paint()
+      ..color = (isDarkBackdrop
+              ? const Color(0xFFD6CBB9)
+              : const Color(0xFFFFFDF8))
+          .withAlpha(rimAlpha)
+      ..strokeWidth = 1.5;
+    canvas.drawLine(Offset(rimX, 0.0), Offset(rimX, size.height), rimPaint);
   }
 
   @override
-  bool shouldRepaint(covariant _BookCurlShadowPainter oldDelegate) {
-    return (oldDelegate.progress - progress).abs() > 0.002 ||
+  bool shouldRepaint(covariant _RealisticLeafLightingPainter oldDelegate) {
+    return (oldDelegate.bendProgress - bendProgress).abs() > 0.002 ||
+        oldDelegate.hingeOnLeft != hingeOnLeft ||
         oldDelegate.isDarkBackdrop != isDarkBackdrop;
   }
 }
 
+/// Dynamic cast shadow painted onto the stationary underneath left or right
+/// half-page during a two-page open-book leaf turn.
+class _SpreadHalfCastShadowPainter extends CustomPainter {
+  final bool shadowOnRightEdge;
+  final double shadowOpacity;
+  final double progress;
+
+  const _SpreadHalfCastShadowPainter({
+    required this.shadowOnRightEdge,
+    required this.shadowOpacity,
+    required this.progress,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (shadowOpacity <= 0.002 || size.width <= 0.0 || size.height <= 0.0) {
+      return;
+    }
+
+    // Subtle ambient occlusion over the half-page beneath the lifting leaf.
+    final int ambientAlpha =
+        (shadowOpacity * 0.38 * 255.0).round().clamp(0, 56).toInt();
+    if (ambientAlpha > 0) {
+      canvas.drawRect(
+        Offset.zero & size,
+        Paint()..color = Colors.black.withAlpha(ambientAlpha),
+      );
+    }
+
+    // Directional receding shadow band anchored toward the spine.
+    final double spanFactor =
+        (0.55 - progress * 0.30).clamp(0.18, 0.58).toDouble();
+    final double castW = math.min(size.width, math.max(36.0, size.width * spanFactor));
+    final Rect castRect = shadowOnRightEdge
+        ? Rect.fromLTWH(size.width - castW, 0.0, castW, size.height)
+        : Rect.fromLTWH(0.0, 0.0, castW, size.height);
+    final int peakAlpha = (shadowOpacity * 255.0).round().clamp(0, 118).toInt();
+
+    final Paint castPaint = Paint()
+      ..shader = LinearGradient(
+        begin:
+            shadowOnRightEdge ? Alignment.centerRight : Alignment.centerLeft,
+        end: shadowOnRightEdge ? Alignment.centerLeft : Alignment.centerRight,
+        colors: <Color>[
+          Colors.black.withAlpha(peakAlpha),
+          Colors.black.withAlpha((peakAlpha * 0.36).round()),
+          Colors.transparent,
+        ],
+        stops: const <double>[0.0, 0.45, 1.0],
+      ).createShader(castRect);
+    canvas.drawRect(castRect, castPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpreadHalfCastShadowPainter oldDelegate) {
+    return oldDelegate.shadowOnRightEdge != shadowOnRightEdge ||
+        (oldDelegate.shadowOpacity - shadowOpacity).abs() > 0.003 ||
+        (oldDelegate.progress - progress).abs() > 0.005;
+  }
+}
+
 /// Soft cast shadow projected by the turning top page onto the incoming
-/// underneath page as it is revealed.
+/// underneath page as it is revealed in single-page mode.
 class _IncomingCastShadowPainter extends CustomPainter {
   final double revealLeft;
   final double shadowOpacity;
@@ -1262,7 +2067,7 @@ class _IncomingCastShadowPainter extends CustomPainter {
 
     // Subtle ambient occlusion across the revealed page underneath.
     final int ambientAlpha =
-        (shadowOpacity * 0.42 * 255.0).round().clamp(0, 48).toInt();
+        (shadowOpacity * 0.44 * 255.0).round().clamp(0, 56).toInt();
     if (ambientAlpha > 0) {
       canvas.drawRect(
         Offset.zero & size,
@@ -1271,10 +2076,10 @@ class _IncomingCastShadowPainter extends CustomPainter {
     }
 
     // Soft directional cast shadow fading rightward from the turning edge.
-    final double castWidth = (size.width * 0.24).clamp(48.0, 150.0).toDouble();
+    final double castWidth = (size.width * 0.26).clamp(52.0, 165.0).toDouble();
     final double startX = revealLeft.clamp(0.0, size.width).toDouble();
     final Rect castRect = Rect.fromLTWH(startX, 0.0, castWidth, size.height);
-    final int peakAlpha = (shadowOpacity * 255.0).round().clamp(0, 96).toInt();
+    final int peakAlpha = (shadowOpacity * 255.0).round().clamp(0, 112).toInt();
 
     final Paint castPaint = Paint()
       ..shader = LinearGradient(
@@ -1282,10 +2087,10 @@ class _IncomingCastShadowPainter extends CustomPainter {
         end: Alignment.centerRight,
         colors: <Color>[
           Colors.black.withAlpha(peakAlpha),
-          Colors.black.withAlpha((peakAlpha * 0.36).round()),
+          Colors.black.withAlpha((peakAlpha * 0.38).round()),
           Colors.transparent,
         ],
-        stops: const <double>[0.0, 0.42, 1.0],
+        stops: const <double>[0.0, 0.44, 1.0],
       ).createShader(castRect);
     canvas.drawRect(castRect, castPaint);
   }

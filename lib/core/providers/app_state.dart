@@ -122,6 +122,7 @@ class AppState extends ChangeNotifier {
   BookViewMode _bookViewMode = BookViewMode.flip;
   bool _bookFlipSoundEnabled = true;
   double _bookFlipSoundVolume = 0.85;
+  BookFlipSoundStyle _bookFlipSoundStyle = BookFlipSoundStyle.style1;
   BookReadingTheme _bookReadingTheme = BookReadingTheme.cream;
   BookFontFamily _bookFontFamily = BookFontFamily.serif;
   double _bookFontSize = 18.0;
@@ -241,6 +242,7 @@ class AppState extends ChangeNotifier {
   BookViewMode get bookViewMode => _bookViewMode;
   bool get bookFlipSoundEnabled => _bookFlipSoundEnabled;
   double get bookFlipSoundVolume => _bookFlipSoundVolume;
+  BookFlipSoundStyle get bookFlipSoundStyle => _bookFlipSoundStyle;
   BookReadingTheme get bookReadingTheme => _bookReadingTheme;
   BookFontFamily get bookFontFamily => _bookFontFamily;
   double get bookFontSize => _bookFontSize;
@@ -387,6 +389,13 @@ class AppState extends ChangeNotifier {
     _persistPrefsMap();
   }
 
+  void setBookFlipSoundStyle(BookFlipSoundStyle style) {
+    if (_bookFlipSoundStyle == style) return;
+    _bookFlipSoundStyle = style;
+    notifyListeners();
+    _persistPrefsMap();
+  }
+
   void setBookReadingTheme(BookReadingTheme theme) {
     if (_bookReadingTheme == theme) return;
     _bookReadingTheme = theme;
@@ -458,6 +467,7 @@ class AppState extends ChangeNotifier {
         'bookViewMode': _bookViewMode.storageValue,
         'bookFlipSoundEnabled': _bookFlipSoundEnabled,
         'bookFlipSoundVolume': _bookFlipSoundVolume,
+        'bookFlipSoundStyle': _bookFlipSoundStyle.storageValue,
         'bookReadingTheme': _bookReadingTheme.storageValue,
         'bookFontFamily': _bookFontFamily.storageValue,
         'bookFontSize': _bookFontSize,
@@ -921,6 +931,10 @@ class AppState extends ChangeNotifier {
                     _bookFlipSoundVolume)
                 .clamp(0.0, 1.0)
                 .toDouble();
+        if (penPrefs.containsKey('bookFlipSoundStyle')) {
+          _bookFlipSoundStyle =
+              BookFlipSoundStyleX.fromStorage(penPrefs['bookFlipSoundStyle']);
+        }
         if (penPrefs.containsKey('bookReadingTheme')) {
           _bookReadingTheme =
               BookReadingThemeX.fromStorage(penPrefs['bookReadingTheme']);

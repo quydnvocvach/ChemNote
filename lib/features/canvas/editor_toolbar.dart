@@ -3111,6 +3111,87 @@ class EditorSettingsDrawer extends StatelessWidget {
                           ? appState.setBookFlipSoundVolume
                           : null,
                     ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Kiểu âm thanh lật giấy',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            appState.bookFlipSoundStyle.labelVi,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: EditorColors.activeBlue,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final style in BookFlipSoundStyle.values)
+                          Tooltip(
+                            message: style.labelVi,
+                            child: InkWell(
+                              onTap: () =>
+                                  appState.setBookFlipSoundStyle(style),
+                              borderRadius: BorderRadius.circular(10),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 130),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: appState.bookFlipSoundStyle == style
+                                      ? EditorColors.activeBlue
+                                          .withAlpha(isDark ? 48 : 30)
+                                      : (isDark
+                                          ? EditorColors.obsidianPill
+                                          : EditorColors.lightPill),
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: appState.bookFlipSoundStyle == style
+                                        ? EditorColors.activeBlue.withAlpha(180)
+                                        : Colors.transparent,
+                                  ),
+                                ),
+                                child: Text(
+                                  style.shortLabelVi,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight:
+                                        appState.bookFlipSoundStyle == style
+                                            ? FontWeight.w700
+                                            : FontWeight.w500,
+                                    color: appState.bookFlipSoundStyle == style
+                                        ? EditorColors.activeBlue
+                                        : (isDark
+                                            ? const Color(0xFFE2E8F0)
+                                            : EditorColors.lightTextPrimary),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),

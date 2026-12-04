@@ -21,6 +21,7 @@ class BookFlipSoundService {
     double volume = 0.85,
     bool forward = true,
     double intensity = 1.0,
+    int styleIndex = 0,
     bool haptic = true,
   }) async {
     if (!enabled && !haptic) return;
@@ -40,6 +41,7 @@ class BookFlipSoundService {
           forward: forward,
           volume: clampedVolume,
           intensity: clampedIntensity,
+          styleIndex: styleIndex,
         ),
       );
     }

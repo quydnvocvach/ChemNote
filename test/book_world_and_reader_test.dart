@@ -452,6 +452,11 @@ void main() {
       expect(find.text('Lướt trang'), findsOneWidget);
       expect(find.text('Âm thanh lật sách chân thật'), findsOneWidget);
       expect(find.text('Âm lượng lật giấy'), findsOneWidget);
+      expect(find.text('Kiểu âm thanh lật giấy'), findsOneWidget);
+      expect(find.text('Âm 1'), findsOneWidget);
+      expect(find.text('Âm 2'), findsOneWidget);
+      expect(find.text('Âm 3'), findsOneWidget);
+      expect(find.text('Ngẫu nhiên'), findsOneWidget);
 
       // Existing settings preserved intact
       expect(find.text('Thư mục xuất PDF mặc định'), findsOneWidget);
@@ -491,6 +496,7 @@ void main() {
               canSwipeFlip: canSwipeFlip,
               allowTapEdgeFlip: true,
               isDarkBackdrop: false,
+              showBottomBar: true,
               onPageChanged: (i) {
                 currentIdx = i;
                 changedPages.add(i);
@@ -2055,6 +2061,338 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       expect(cancelled, isTrue);
       expect(firedCompleteAfterCancel, isFalse);
       expect(cancelledRes.pages.length, lessThan(syncRes.pages.length));
+    });
+  });
+
+  group('v3.11.0: 3 Selectable Flip Sounds, Hidden Bottom Bar & Landscape 2-Page Spread', () {
+    test('BookFlipSoundStyle metadata & AppState persistence in pen_prefs.json', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      expect(BookFlipSoundStyle.values.length, 4);
+      expect(BookFlipSoundStyle.style1.labelVi, 'Giấy nhẹ (Âm 1)');
+      expect(BookFlipSoundStyle.style1.shortLabelVi, 'Âm 1');
+      expect(BookFlipSoundStyle.style1.storageValue, 'style1');
+      expect(BookFlipSoundStyle.style1.nativeStyleIndex, 0);
+
+      expect(BookFlipSoundStyle.style2.labelVi, 'Sách chuẩn (Âm 2)');
+      expect(BookFlipSoundStyle.style2.shortLabelVi, 'Âm 2');
+      expect(BookFlipSoundStyle.style2.storageValue, 'style2');
+      expect(BookFlipSoundStyle.style2.nativeStyleIndex, 1);
+
+      expect(BookFlipSoundStyle.style3.labelVi, 'Giấy dày (Âm 3)');
+      expect(BookFlipSoundStyle.style3.shortLabelVi, 'Âm 3');
+      expect(BookFlipSoundStyle.style3.storageValue, 'style3');
+      expect(BookFlipSoundStyle.style3.nativeStyleIndex, 2);
+
+      expect(BookFlipSoundStyle.random.labelVi, 'Ngẫu nhiên');
+      expect(BookFlipSoundStyle.random.shortLabelVi, 'Ngẫu nhiên');
+      expect(BookFlipSoundStyle.random.storageValue, 'random');
+      expect(BookFlipSoundStyle.random.nativeStyleIndex, -1);
+
+      for (final style in BookFlipSoundStyle.values) {
+        expect(BookFlipSoundStyleX.fromStorage(style.storageValue), style);
+        expect(BookFlipSoundStyleX.fromStorage(style), style);
+      }
+      expect(
+        BookFlipSoundStyleX.fromStorage('unknown_style'),
+        BookFlipSoundStyle.style1,
+      );
+      expect(
+        BookFlipSoundStyleX.fromStorage(null),
+        BookFlipSoundStyle.style1,
+      );
+
+      final tempDir =
+          Directory.systemTemp.createTempSync('chemnote_flip_style_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      try {
+        expect(appState.bookFlipSoundStyle, BookFlipSoundStyle.style1);
+        appState.setBookFlipSoundStyle(BookFlipSoundStyle.style3);
+        expect(appState.bookFlipSoundStyle, BookFlipSoundStyle.style3);
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+
+        final reloaded = AppState(
+          storage: LocalStorageService(baseDirectory: tempDir),
+        );
+        try {
+          await reloaded.loadNotebooks();
+          expect(reloaded.bookFlipSoundStyle, BookFlipSoundStyle.style3);
+
+          reloaded.setBookFlipSoundStyle(BookFlipSoundStyle.random);
+          await reloaded.flushPendingSaves();
+          await reloaded.storage.flushSidecarWrites();
+
+          final reloaded2 = AppState(
+            storage: LocalStorageService(baseDirectory: tempDir),
+          );
+          try {
+            await reloaded2.loadNotebooks();
+            expect(reloaded2.bookFlipSoundStyle, BookFlipSoundStyle.random);
+          } finally {
+            reloaded2.dispose();
+          }
+        } finally {
+          reloaded.dispose();
+        }
+      } finally {
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    testWidgets('BookPageFlipView(showBottomBar: false) omits bottom progress bar completely', (tester) async {
+      tester.view.physicalSize = const Size(640, 960);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final controller = PageController(initialPage: 0);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: BookPageFlipView(
+              pageController: controller,
+              pageCount: 4,
+              currentPageIndex: 0,
+              canSwipeFlip: true,
+              allowTapEdgeFlip: true,
+              isDarkBackdrop: false,
+              showBottomBar: false,
+              onPageChanged: (_) {},
+              pageBuilder: (_, index) => ColoredBox(
+                color: Colors.white,
+                child: Center(child: Text('Clean Page ${index + 1}')),
+              ),
+              pageSizeForIndex: (_) => const Size(595, 842),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Clean Page 1'), findsOneWidget);
+      expect(find.byIcon(Icons.chevron_left_rounded), findsNothing);
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+      expect(find.textContaining('· 25%'), findsNothing);
+    });
+
+    testWidgets('BookPageFlipView(isTwoPageSpread: true) renders 2 pages side-by-side, handles spread swipes & center tap', (tester) async {
+      tester.view.physicalSize = const Size(1200, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final controller = PageController(initialPage: 0);
+      addTearDown(controller.dispose);
+
+      final changedPages = <int>[];
+      final soundEvents = <({bool forward, double intensity})>[];
+      int currentIdx = 0;
+      int centerTapCount = 0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (ctx, setModalState) => BookPageFlipView(
+                pageController: controller,
+                pageCount: 5,
+                currentPageIndex: currentIdx,
+                canSwipeFlip: true,
+                allowTapEdgeFlip: true,
+                isDarkBackdrop: false,
+                fillViewport: true,
+                isTwoPageSpread: true,
+                showBottomBar: false,
+                paperSurfaceColor: const Color(0xFFF6F1E6),
+                onCenterTap: () => centerTapCount++,
+                onPageChanged: (i) {
+                  changedPages.add(i);
+                  setModalState(() => currentIdx = i);
+                },
+                onFlipSoundTrigger: (forward, intensity) {
+                  soundEvents.add((forward: forward, intensity: intensity));
+                },
+                pageBuilder: (_, index) => ColoredBox(
+                  color: const Color(0xFFF6F1E6),
+                  child: Center(child: Text('Spread Page ${index + 1}')),
+                ),
+                pageSizeForIndex: (_) => const Size(560, 720),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      // Spread 0 renders Left Page 1 and Right Page 2 simultaneously with no bottom bar
+      expect(find.text('Spread Page 1'), findsOneWidget);
+      expect(find.text('Spread Page 2'), findsOneWidget);
+      expect(find.text('Spread Page 3'), findsNothing);
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+
+      // Center tap triggers onCenterTap cleanly through the PageView gesture layer
+      await tester.tap(find.byType(BookPageFlipView));
+      await tester.pump();
+      expect(centerTapCount, 1);
+
+      // Horizontal swipe turns 1 spread (pages 3 & 4) and emits mapped pageIndex == 2 + forward flip sound
+      await tester.drag(find.byType(PageView), const Offset(-650, 0));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(changedPages, [2]);
+      expect(soundEvents.length, 1);
+      expect(soundEvents.first.forward, isTrue);
+      expect(find.text('Spread Page 3'), findsOneWidget);
+      expect(find.text('Spread Page 4'), findsOneWidget);
+
+      // Swipe to trailing odd spread (page 5 on left + clean blank paper on right)
+      await tester.drag(find.byType(PageView), const Offset(-650, 0));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(changedPages, [2, 4]);
+      expect(soundEvents.length, 2);
+      expect(find.text('Spread Page 5'), findsOneWidget);
+    });
+
+    testWidgets('BookReaderScreen activates 2-page spread in Landscape 1200x760, hides bottom bar, and offers 4 flip sound styles', (tester) async {
+      tester.view.physicalSize = const Size(1200, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final tempDir =
+          Directory.systemTemp.createTempSync('chemnote_landscape_reader_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      addTearDown(() {
+        appState.dispose();
+        try {
+          if (tempDir.existsSync()) {
+            tempDir.deleteSync(recursive: true);
+          }
+        } catch (_) {}
+      });
+
+      late Notebook book;
+      await tester.runAsync(() async {
+        final now = DateTime.utc(2026, 12, 4, 10, 30);
+        book = await appState.createBook(
+          title: 'Vật Lý Lượng Tử',
+          author: 'Feynman',
+          pages: [_makePage('lr-0', 0, now)],
+          useFirstPageAsCover: false,
+        );
+
+        final ch1Body = List.filled(
+          16,
+          'Cơ học lượng tử mô tả bản chất sóng hạt của electron và photon ở quy mô vi mô.',
+        ).join(' ');
+        final ch2Body = List.filled(
+          16,
+          'Nguyên lý bất định Heisenberg đặt ra giới hạn cơ bản giữa vị trí và động lượng.',
+        ).join(' ');
+
+        await appState.saveBookTextContent(
+          BookTextContent(
+            bookId: book.id,
+            sourceFormat: 'epub',
+            toc: const [
+              BookTocEntry(
+                title: 'Chương 1: Động lực học lượng tử',
+                pageIndex: 0,
+                level: 0,
+              ),
+              BookTocEntry(
+                title: 'Chương 2: Nguyên lý bất định',
+                pageIndex: 1,
+                level: 0,
+              ),
+            ],
+            pageTexts: [ch1Body, ch2Body],
+            chapters: [
+              BookChapterData(
+                title: 'Chương 1: Động lực học lượng tử',
+                htmlBody: '<p>$ch1Body</p>',
+                plainText: ch1Body,
+              ),
+              BookChapterData(
+                title: 'Chương 2: Nguyên lý bất định',
+                htmlBody: '<p>$ch2Body</p>',
+                plainText: ch2Body,
+              ),
+            ],
+          ),
+        );
+      });
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<AppState>.value(
+          value: appState,
+          child: MaterialApp(
+            home: BookReaderScreen(bookId: book.id),
+          ),
+        ),
+      );
+
+      for (int i = 0; i < 24; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 25)),
+        );
+        await tester.pump();
+        if (find
+            .textContaining('Chương 1: Động lực học lượng tử')
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      // Landscape 1200x760 activates 2-page spread & hides bottom progress bar
+      final flipView =
+          tester.widget<BookPageFlipView>(find.byType(BookPageFlipView));
+      expect(flipView.isTwoPageSpread, isTrue);
+      expect(flipView.showBottomBar, isFalse);
+      expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+
+      // Open 3-dot settings drawer & verify all 4 sound style chips
+      await tester.tap(find.byTooltip('Cài đặt đọc sách'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      expect(find.text('Kiểu âm thanh lật giấy'), findsOneWidget);
+      expect(find.text('Âm 1'), findsOneWidget);
+      expect(find.text('Âm 2'), findsOneWidget);
+      expect(find.text('Âm 3'), findsOneWidget);
+      expect(find.text('Ngẫu nhiên'), findsOneWidget);
+
+      await tester.tap(find.text('Âm 3'));
+      await tester.pumpAndSettle();
+      expect(appState.bookFlipSoundStyle, BookFlipSoundStyle.style3);
+
+      await tester.tap(find.text('Ngẫu nhiên'));
+      await tester.pumpAndSettle();
+      expect(appState.bookFlipSoundStyle, BookFlipSoundStyle.random);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

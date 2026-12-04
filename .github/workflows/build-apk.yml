@@ -160,21 +160,22 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.10.1 with APK
+      - name: Publish Release v3.11.0 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.10.1
-          name: ChemNote Pro v3.10.1 (Sửa triệt để lag/treo ANR khi mở sách dài 800+ trang & lỗi cắt dòng đáy)
+          tag_name: v3.11.0
+          name: ChemNote Pro v3.11.0 (Sách mở 2 trang khi xoay ngang, hiệu ứng lật giấy chân thực 2 pha, 3 tùy chọn âm thanh & ẩn thanh đáy)
           body: |
-            ### ChemNote Pro v3.10.1
-            - **Sửa triệt để lag & treo ANR ("ChemNote hiện không phản hồi") khi mở tiểu thuyết / sách dài 800+ trang:**
-              - Thay thuật toán tìm kiếm nhị phân từng trang bằng động cơ phân trang 1 lượt **`computeLineMetrics()`** nhanh hơn **~30 lần**, cắt 5–10 trang trên mỗi lần đo `TextPainter`.
-              - Chuyển 100% quá trình phân trang sang **bất đồng bộ chia lát thời gian (`paginateAsync`, 6ms/lát)** kèm debounce `130ms` khi kéo thanh cỡ chữ/giãn dòng/lề và giải mã JSON sidecar sách lớn (`>= 64KB`) trên **Isolate nền (`Isolate.run`)**, giúp mở sách 800+ trang tức thì không đứng hình.
-              - Đưa thanh tiêu đề sách (`_BookTopBar`) nổi trên `Stack` để chạm ẩn/hiện thanh điều khiển không làm đổi chiều cao khung đọc hay gây dàn trang lại.
-            - **Khắc phục 100% lỗi cắt chữ ở dòng cuối trang:**
-              - Khóa chuẩn `TextScaler.noScaling` đồng bộ pixel-for-pixel giữa `BookPaginator` và `BookReaderScreen` (bất kể tỷ lệ chữ hệ thống HarmonyOS) kèm khoảng đệm an toàn phía trên chỉ số trang `Trang X / Y`.
-            - **Hiển thị chính xác tiến độ & tổng số trang trên Kệ Sách:**
-              - Lưu `bookTotalPages` thực tế sau khi phân trang sách Ebook để thẻ **Tiếp tục đọc** và kệ bìa hiển thị đúng ví dụ `Trang 24 / 808 · 3%` thay vì `Trang 1 / 1 · 0%`.
+            ### ChemNote Pro v3.11.0
+            - **Sách mở 2 trang song song khi xoay ngang (Landscape Two-Page Spread):**
+              - Khi xoay ngang Huawei MatePad (`>= 720dp`), sách tự động mở thành **cuốn sách 2 trang trải phẳng** với rãnh gáy sách ở giữa, viền giấy hai bên và đánh số trang ở góc ngoài (trái cho trang chẵn, phải cho trang lẻ) như sách in thật; tự động dàn trang lại mượt mà giữ nguyên đúng câu đang đọc khi xoay dọc ↔ ngang.
+              - Chạm vào vùng giữa trang sách để ẩn/hiện thanh tiêu đề mượt mà; vuốt hoặc chạm 2 mép ngoài để lật đôi trang.
+            - **Hiệu ứng lật tờ giấy 2 pha 144Hz chân thực:**
+              - Nâng cấp hoạt ảnh lật trang trong cả chế độ 2 trang lẫn 1 trang: tờ giấy xoay quanh gáy sách 2 pha (`0°→90°` gập mặt trước rồi `90°→180°` mở mặt sau kèm bóng gáy động & độ sáng vồng giấy chân thực).
+            - **3 tùy chọn âm thanh lật giấy thật (0ms độ trễ) + Ngẫu nhiên:**
+              - Thay bằng 3 tệp âm thanh lật giấy thực tế độ trễ 0ms (`Giấy nhẹ - Âm 1`, `Sách chuẩn - Âm 2`, `Giấy dày - Âm 3`, và `Ngẫu nhiên`) chọn trực tiếp & nghe thử ngay trong ngăn cài đặt 3 chấm.
+            - **Ẩn thanh tiến độ đáy, mở rộng không gian đọc tối đa:**
+              - Gỡ thanh tiến độ & mũi tên dưới đáy trong trình đọc sách để tối đa diện tích trang chữ và hiển thị chỉ số `Trang X / Y` tinh gọn ngay góc trang (cả Ebook lẫn PDF).
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

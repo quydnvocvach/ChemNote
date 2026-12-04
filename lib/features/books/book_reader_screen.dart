@@ -56,6 +56,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
   bool _chromeVisible = true;
   bool _appliedInitialCharRestore = false;
   bool _hasReadingProgressDirty = false;
+  bool _lastControllerTwoPageSpread = false;
 
   int _currentPageIndex = 0;
   int _currentCharOffset = 0;
@@ -183,11 +184,49 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
       _kReflowFooterHeight +
       _kReflowBottomSafetyCushion;
 
+  int _controllerIndexForPage(
+    int pageIdx, {
+    required bool isTwoPageSpread,
+  }) {
+    final int safe = math.max(0, pageIdx);
+    return isTwoPageSpread ? (safe ~/ 2) : safe;
+  }
+
+  double _computeSpreadHorizontalMargin(double hMargin, Size viewportSize) {
+    final double bookTotalWidth = math.max(520.0, viewportSize.width - 28.0);
+    final double halfPageWidth = (bookTotalWidth - 8.0) / 2.0;
+    return math
+        .min(hMargin * 0.65, halfPageWidth * 0.14)
+        .clamp(16.0, 48.0)
+        .toDouble();
+  }
+
+  void _syncPageControllerForSpread(bool isTwoPageSpread, int safePageIdx) {
+    if (_lastControllerTwoPageSpread == isTwoPageSpread) return;
+    _lastControllerTwoPageSpread = isTwoPageSpread;
+    final int targetCtrlIdx = _controllerIndexForPage(
+      safePageIdx,
+      isTwoPageSpread: isTwoPageSpread,
+    );
+    if (!_pageController.hasClients) {
+      _pageController.dispose();
+      _pageController = PageController(initialPage: targetCtrlIdx);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_pageController.hasClients) {
+        _pageController.jumpToPage(targetCtrlIdx);
+      }
+    });
+  }
+
   void _ensureAsyncPaginationScheduled({
     required AppState appState,
     required BookReadingTheme theme,
     required Size viewportSize,
     required bool isFlipMode,
+    required bool isTwoPageSpread,
   }) {
     final chapters = _textContent?.chapters ?? const <BookChapterData>[];
     if (chapters.isEmpty) return;
@@ -198,27 +237,43 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     final double lineHeight =
         appState.bookLineHeight.clamp(1.2, 2.2).toDouble();
 
-    // Match BookPageFlipView(fillViewport: true) & ListView card dimensions pixel-for-pixel.
-    final bool isPortrait = (viewportSize.height - 34.0) >= viewportSize.width;
-    final double frameHorizontalInset = isFlipMode
-        ? ((isPortrait ? 16.0 : 32.0) + 16.0)
-        : 20.0;
-    final double frameVerticalInset = isFlipMode
-        ? (34.0 + (isPortrait ? 12.0 : 20.0))
-        : 20.0;
+    // Match BookPageFlipView(showBottomBar: false, isTwoPageSpread, fillViewport: true)
+    // and ListView card dimensions pixel-for-pixel.
+    final double contentWidth;
+    final double contentHeight;
+    final double effectiveMargin;
 
-    final double pageCardHeight = isFlipMode
-        ? math.max(240.0, viewportSize.height - frameVerticalInset)
-        : math.max(480.0, viewportSize.height - frameVerticalInset);
+    if (isTwoPageSpread) {
+      final double bookTotalWidth = math.max(520.0, viewportSize.width - 28.0);
+      final double halfPageWidth = (bookTotalWidth - 8.0) / 2.0;
+      effectiveMargin = _computeSpreadHorizontalMargin(hMargin, viewportSize);
+      contentWidth = math.max(160.0, halfPageWidth - (effectiveMargin * 2.0));
+      final double pageCardHeight =
+          math.max(240.0, viewportSize.height - 28.0);
+      contentHeight = math.max(160.0, pageCardHeight - _kReflowVerticalChrome);
+    } else {
+      effectiveMargin = hMargin;
+      final bool isPortrait = viewportSize.height >= viewportSize.width;
+      final double frameHorizontalInset = isFlipMode
+          ? ((isPortrait ? 16.0 : 32.0) + 16.0)
+          : 20.0;
+      // showBottomBar == false: full vertical height is available for book pages!
+      final double frameVerticalInset = isFlipMode
+          ? (isPortrait ? 12.0 : 20.0)
+          : 20.0;
+      final double pageCardHeight = isFlipMode
+          ? math.max(240.0, viewportSize.height - frameVerticalInset)
+          : math.max(480.0, viewportSize.height - frameVerticalInset);
 
-    final double contentWidth = math.max(
-      140.0,
-      viewportSize.width - frameHorizontalInset - (hMargin * 2.0),
-    );
-    final double contentHeight = math.max(
-      160.0,
-      pageCardHeight - _kReflowVerticalChrome,
-    );
+      contentWidth = math.max(
+        140.0,
+        viewportSize.width - frameHorizontalInset - (effectiveMargin * 2.0),
+      );
+      contentHeight = math.max(
+        160.0,
+        pageCardHeight - _kReflowVerticalChrome,
+      );
+    }
 
     final String chaptersSig =
         '${chapters.length}_${chapters.first.plainText.length}_${chapters.last.plainText.length}_${chapters.first.title.hashCode}';
@@ -228,8 +283,9 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
       appState.bookFontFamily.storageValue,
       fontSize.toStringAsFixed(1),
       lineHeight.toStringAsFixed(2),
-      hMargin.round(),
+      effectiveMargin.round(),
       isFlipMode ? 'f' : 's',
+      isTwoPageSpread ? '2p' : '1p',
       chaptersSig,
     ].join('|');
 
@@ -358,7 +414,12 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!mounted || generation != _paginationGeneration) return;
               if (_pageController.hasClients) {
-                _pageController.jumpToPage(nextPageIdx);
+                _pageController.jumpToPage(
+                  _controllerIndexForPage(
+                    nextPageIdx,
+                    isTwoPageSpread: _lastControllerTwoPageSpread,
+                  ),
+                );
               }
             });
           }
@@ -464,7 +525,12 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     });
     if (viewMode == BookViewMode.flip) {
       if (_pageController.hasClients) {
-        _pageController.jumpToPage(clamped);
+        _pageController.jumpToPage(
+          _controllerIndexForPage(
+            clamped,
+            isTwoPageSpread: _lastControllerTwoPageSpread,
+          ),
+        );
       }
     } else if (_scrollController.hasClients && _lastScrollItemExtent > 0) {
       final double maxScroll = _scrollController.position.maxScrollExtent;
@@ -479,6 +545,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
           volume: _appStateRef.bookFlipSoundVolume,
           forward: forward,
           intensity: 0.9,
+          styleIndex: _appStateRef.bookFlipSoundStyle.nativeStyleIndex,
         ),
       );
     }
@@ -495,14 +562,23 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
         _currentPageIndex.clamp(0, math.max(0, totalPages - 1)).toInt();
     appState.setBookViewMode(nextMode);
     if (nextMode == BookViewMode.flip) {
+      final int targetCtrlIdx = _controllerIndexForPage(
+        targetPage,
+        isTwoPageSpread: _lastControllerTwoPageSpread,
+      );
       if (!_pageController.hasClients) {
         _pageController.dispose();
-        _pageController = PageController(initialPage: targetPage);
+        _pageController = PageController(initialPage: targetCtrlIdx);
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (_pageController.hasClients) {
-          _pageController.jumpToPage(targetPage);
+          _pageController.jumpToPage(
+            _controllerIndexForPage(
+              targetPage,
+              isTwoPageSpread: _lastControllerTwoPageSpread,
+            ),
+          );
         }
       });
     } else {
@@ -761,6 +837,17 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
               math.max(240.0, safeConstraints.maxWidth),
               math.max(320.0, safeConstraints.maxHeight),
             );
+            final bool isTwoPageSpread = viewMode == BookViewMode.flip &&
+                safeConstraints.maxWidth > safeConstraints.maxHeight &&
+                safeConstraints.maxWidth >= 720.0;
+            final double? spreadHorizontalMargin = isTwoPageSpread
+                ? _computeSpreadHorizontalMargin(
+                    appState.bookHorizontalMargin.clamp(20.0, 96.0).toDouble(),
+                    readerViewport,
+                  )
+                : null;
+
+            _syncPageControllerForSpread(isTwoPageSpread, safePageIdx);
 
             if (isReflowable && !_isLoadingContent) {
               _ensureAsyncPaginationScheduled(
@@ -768,6 +855,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                 theme: theme,
                 viewportSize: readerViewport,
                 isFlipMode: viewMode == BookViewMode.flip,
+                isTwoPageSpread: isTwoPageSpread,
               );
             }
 
@@ -814,7 +902,12 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                       allowTapEdgeFlip: true,
                       isDarkBackdrop: false,
                       fillViewport: isReflowable,
+                      isTwoPageSpread: isTwoPageSpread,
+                      showBottomBar: false,
+                      paperSurfaceColor: theme.paperColor,
                       customBackdropColor: theme.backdropColor,
+                      onCenterTap: () =>
+                          setState(() => _chromeVisible = !_chromeVisible),
                       onPageChanged: (i) => _onPageIndexChanged(
                         i,
                         pagination: pagination,
@@ -827,6 +920,8 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                             volume: appState.bookFlipSoundVolume,
                             forward: forward,
                             intensity: intensity,
+                            styleIndex:
+                                appState.bookFlipSoundStyle.nativeStyleIndex,
                           ),
                         );
                       },
@@ -839,12 +934,14 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                         isReflowable: isReflowable,
                         pagination: pagination,
                         viewportSize: readerViewport,
+                        isTwoPageSpread: isTwoPageSpread,
+                        overrideHorizontalMargin: spreadHorizontalMargin,
                       ),
                       pageSizeForIndex: (i) {
                         if (isReflowable) {
                           return Size(
                             math.max(240.0, readerViewport.width - 16.0),
-                            math.max(320.0, readerViewport.height - 40.0),
+                            math.max(320.0, readerViewport.height - 16.0),
                           );
                         }
                         final int safeI = i
@@ -1044,6 +1141,8 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     required bool isReflowable,
     required BookPaginationResult? pagination,
     required Size viewportSize,
+    bool isTwoPageSpread = false,
+    double? overrideHorizontalMargin,
   }) {
     final Widget inner = isReflowable
         ? _buildReflowablePage(
@@ -1053,12 +1152,15 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                 pageIndex.clamp(0, pagination.pages.length - 1).toInt()],
             totalPages: totalPages,
             isBookmarked: _isCurrentPageBookmarked(book, pageIndex),
+            isTwoPageSpread: isTwoPageSpread,
+            overrideHorizontalMargin: overrideHorizontalMargin,
           )
         : _buildPdfOrStaticPage(
             book: book,
             theme: theme,
             pageIndex: pageIndex,
             totalPages: totalPages,
+            isTwoPageSpread: isTwoPageSpread,
           );
 
     return GestureDetector(
@@ -1082,18 +1184,29 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     required BookPaginatedPage page,
     required int totalPages,
     required bool isBookmarked,
+    bool isTwoPageSpread = false,
+    double? overrideHorizontalMargin,
   }) {
-    final double hMargin =
+    final double hMargin = overrideHorizontalMargin ??
         appState.bookHorizontalMargin.clamp(20.0, 96.0).toDouble();
     final TextStyle bodyStyle = _buildBodyStyle(appState, theme);
     final TextStyle headingStyle = _buildHeadingStyle(appState, theme);
     final Color subtleMeta = theme.textColor.withAlpha(140);
+    final bool isSpreadRightPage = isTwoPageSpread && page.pageIndex.isOdd;
     final int percent = totalPages <= 1
         ? 100
         : (((page.pageIndex + 1) / totalPages) * 100)
             .round()
             .clamp(0, 100)
             .toInt();
+
+    final String pageNumText =
+        'Trang ${page.pageIndex + 1} / $totalPages${_isPaginating ? '+' : ''}';
+    final TextStyle footerStyle = TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w600,
+      color: subtleMeta,
+    );
 
     return _BookPaperSurface(
       theme: theme,
@@ -1117,6 +1230,9 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                       page.chapterTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      textAlign: isSpreadRightPage
+                          ? TextAlign.right
+                          : TextAlign.left,
                       textScaler: TextScaler.noScaling,
                       style: TextStyle(
                         fontSize: 11.5,
@@ -1162,35 +1278,46 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
               ),
             ),
             const SizedBox(height: _kReflowFooterGap),
-            // Subtle running page footer
+            // Subtle running page footer (outer corner in 2-page spread like a printed book!)
             SizedBox(
               height: _kReflowFooterHeight,
               child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Trang ${page.pageIndex + 1} / $totalPages${_isPaginating ? '+' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textScaler: TextScaler.noScaling,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: subtleMeta,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    '$percent%',
-                    textScaler: TextScaler.noScaling,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: subtleMeta,
-                    ),
-                  ),
-                ],
+                children: isSpreadRightPage
+                    ? [
+                        Text(
+                          '$percent%',
+                          textScaler: TextScaler.noScaling,
+                          style: footerStyle,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            pageNumText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            textScaler: TextScaler.noScaling,
+                            style: footerStyle,
+                          ),
+                        ),
+                      ]
+                    : [
+                        Expanded(
+                          child: Text(
+                            pageNumText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textScaler: TextScaler.noScaling,
+                            style: footerStyle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '$percent%',
+                          textScaler: TextScaler.noScaling,
+                          style: footerStyle,
+                        ),
+                      ],
               ),
             ),
           ],
@@ -1204,6 +1331,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     required BookReadingTheme theme,
     required int pageIndex,
     required int totalPages,
+    bool isTwoPageSpread = false,
   }) {
     if (book.pages.isEmpty) {
       return _BookPaperSurface(
@@ -1223,6 +1351,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     final bool hasPdfFile = pdfPath != null &&
         pdfPath.isNotEmpty &&
         File(pdfPath).existsSync();
+    final bool isOuterRight = isTwoPageSpread && safeIdx.isOdd;
 
     return _BookPaperSurface(
       theme: theme,
@@ -1268,6 +1397,31 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                 ),
               ),
             ),
+          // Clean subtle outer-corner page number (replaces removed bottom bar)
+          Positioned(
+            bottom: 10,
+            left: isOuterRight ? null : 14,
+            right: isOuterRight ? 14 : null,
+            child: IgnorePointer(
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: theme.paperColor.withAlpha(205),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Trang ${safeIdx + 1} / $totalPages',
+                  textScaler: TextScaler.noScaling,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: theme.textColor.withAlpha(155),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1721,6 +1875,8 @@ class _BookSettingsDrawer extends StatelessWidget {
                       volume: appState.bookFlipSoundVolume,
                       forward: true,
                       intensity: 0.95,
+                      styleIndex:
+                          appState.bookFlipSoundStyle.nativeStyleIndex,
                     ),
                   );
                 }
@@ -1779,11 +1935,106 @@ class _BookSettingsDrawer extends StatelessWidget {
                                   volume: v,
                                   forward: true,
                                   intensity: 0.95,
+                                  styleIndex: appState
+                                      .bookFlipSoundStyle.nativeStyleIndex,
                                 ),
                               );
                             }
                           : null,
                     ),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Kiểu âm thanh lật giấy',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          appState.bookFlipSoundStyle.labelVi,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: _kReaderAccent,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final style in BookFlipSoundStyle.values)
+                        Tooltip(
+                          message: style.labelVi,
+                          child: InkWell(
+                            onTap: () {
+                              appState.setBookFlipSoundStyle(style);
+                              if (!appState.bookFlipSoundEnabled) {
+                                appState.setBookFlipSoundEnabled(true);
+                              }
+                              unawaited(
+                                BookFlipSoundService.instance.playFlip(
+                                  enabled: true,
+                                  volume: appState.bookFlipSoundVolume,
+                                  forward: true,
+                                  intensity: 0.95,
+                                  styleIndex: style.nativeStyleIndex,
+                                ),
+                              );
+                            },
+                            borderRadius: BorderRadius.circular(10),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 130),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: appState.bookFlipSoundStyle == style
+                                    ? _kReaderAccentSoft
+                                    : pillBg,
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: appState.bookFlipSoundStyle == style
+                                      ? _kReaderAccent
+                                      : borderColor,
+                                  width: appState.bookFlipSoundStyle == style
+                                      ? 1.2
+                                      : 1.0,
+                                ),
+                              ),
+                              child: Text(
+                                style.shortLabelVi,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight:
+                                      appState.bookFlipSoundStyle == style
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                  color: appState.bookFlipSoundStyle == style
+                                      ? _kReaderAccent
+                                      : fg,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
