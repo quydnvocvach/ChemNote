@@ -78,6 +78,7 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
   static const int _maxCachedControllerDistance = 3;
   static const double _perspectiveDepth = 0.00145;
   static const double _hardcoverRimWidth = 3.5;
+  static const double _hardcoverBorderWidth = 0.75;
   static const Duration _pageTurnDuration = Duration(milliseconds: 420);
 
   final Map<int, TransformationController> _zoomControllers =
@@ -721,10 +722,10 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
 
     final double maxBoardW = math.max(40.0, viewportWidth - outerPadX * 2.0);
     final double maxBoardH = math.max(40.0, viewportHeight - outerPadY * 2.0);
-    final double boardInnerW =
-        math.max(24.0, maxBoardW - _hardcoverRimWidth * 2.0);
-    final double boardInnerH =
-        math.max(24.0, maxBoardH - _hardcoverRimWidth * 2.0);
+    const double totalBoardInset =
+        (_hardcoverRimWidth + _hardcoverBorderWidth) * 2.0;
+    final double boardInnerW = math.max(24.0, maxBoardW - totalBoardInset);
+    final double boardInnerH = math.max(24.0, maxBoardH - totalBoardInset);
 
     // Reserve stable outer stack slots so the open book frame never jitters
     // horizontally while leaf thickness shifts across pages.
@@ -1024,7 +1025,10 @@ class _BookPageFlipViewState extends State<BookPageFlipView>
                 decoration: BoxDecoration(
                   color: boardColor,
                   borderRadius: const BorderRadius.all(Radius.circular(5.0)),
-                  border: Border.all(color: boardBorderColor, width: 0.75),
+                  border: Border.all(
+                    color: boardBorderColor,
+                    width: _hardcoverBorderWidth,
+                  ),
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withAlpha(isDarkChrome ? 145 : 68),
