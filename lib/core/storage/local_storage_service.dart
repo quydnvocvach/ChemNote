@@ -294,17 +294,19 @@ class LocalStorageService {
     }
   }
 
-  Future<void> savePdfExportDirectory(String? directory) async {
-    try {
-      final file = await _getPdfExportDirFile();
-      if (directory == null || directory.trim().isEmpty) {
-        if (await file.exists()) await file.delete();
-      } else {
-        await _atomicWriteString(file, directory.trim(), flush: true);
+  Future<void> savePdfExportDirectory(String? directory) {
+    return _enqueueSidecarWrite('pdf_export_dir', () async {
+      try {
+        final file = await _getPdfExportDirFile();
+        if (directory == null || directory.trim().isEmpty) {
+          if (await file.exists()) await file.delete();
+        } else {
+          await _atomicWriteString(file, directory.trim(), flush: true);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
-    } catch (_) {
-      // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
-    }
+    });
   }
 
   Future<String?> loadImportDirectory() async {
@@ -318,17 +320,19 @@ class LocalStorageService {
     }
   }
 
-  Future<void> saveImportDirectory(String? directory) async {
-    try {
-      final file = await _getImportDirFile();
-      if (directory == null || directory.trim().isEmpty) {
-        if (await file.exists()) await file.delete();
-      } else {
-        await _atomicWriteString(file, directory.trim(), flush: true);
+  Future<void> saveImportDirectory(String? directory) {
+    return _enqueueSidecarWrite('import_dir', () async {
+      try {
+        final file = await _getImportDirFile();
+        if (directory == null || directory.trim().isEmpty) {
+          if (await file.exists()) await file.delete();
+        } else {
+          await _atomicWriteString(file, directory.trim(), flush: true);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
-    } catch (_) {
-      // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
-    }
+    });
   }
 
   Future<Map<String, dynamic>> loadPenPrefs() async {
