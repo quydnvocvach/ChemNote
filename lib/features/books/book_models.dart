@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show Color;
 
 import '../../core/models/notebook.dart';
@@ -69,7 +70,7 @@ class BookProgressInfo {
   });
 
   factory BookProgressInfo.fromNotebook(Notebook book) {
-    final int total = book.pages.length;
+    final int total = math.max(book.pages.length, book.bookTotalPages ?? 0);
     final int currentIdx =
         total <= 0 ? 0 : book.lastPageIndex.clamp(0, total - 1).toInt();
     final int currentNum = total == 0 ? 0 : currentIdx + 1;

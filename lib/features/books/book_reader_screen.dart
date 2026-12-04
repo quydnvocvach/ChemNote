@@ -60,9 +60,14 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
   int _currentPageIndex = 0;
   int _currentCharOffset = 0;
 
-  // Pagination cache for reflowable ebooks (EPUB/MOBI/TXT/MD).
+  // Async time-sliced pagination cache for reflowable ebooks (EPUB/MOBI/TXT/MD).
   String? _paginationCacheKey;
+  String? _inFlightPaginationKey;
   BookPaginationResult? _cachedPagination;
+  int _paginationGeneration = 0;
+  bool _isPaginating = false;
+  Timer? _paginationDebounceTimer;
+  int _lastPersistedBookTotalPages = 0;
   double _lastScrollItemExtent = 680.0;
   Timer? _viewportSaveTimer;
 
@@ -93,8 +98,12 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
       setState(() {
         _textContent = loaded;
         _isLoadingContent = false;
+        _paginationGeneration++;
+        _paginationDebounceTimer?.cancel();
         _paginationCacheKey = null;
+        _inFlightPaginationKey = null;
         _cachedPagination = null;
+        _isPaginating = false;
       });
     } catch (_) {
       if (!mounted) return;
@@ -106,6 +115,8 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
 
   @override
   void dispose() {
+    _paginationGeneration++;
+    _paginationDebounceTimer?.cancel();
     _viewportSaveTimer?.cancel();
     if (_hasReadingProgressDirty) {
       _saveReadingProgress(flushImmediately: true);
@@ -154,36 +165,63 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     );
   }
 
-  BookPaginationResult _resolvePagination({
+  // Exact vertical chrome reserved inside `_buildReflowablePage`:
+  // top pad (56) + bottom pad (16) + running header (22) + header gap (8)
+  // + footer gap (10) + footer (20) + bottom safety cushion (18) = 150px.
+  static const double _kReflowPageTopPad = 56.0;
+  static const double _kReflowPageBottomPad = 16.0;
+  static const double _kReflowHeaderHeight = 22.0;
+  static const double _kReflowHeaderGap = 8.0;
+  static const double _kReflowFooterGap = 10.0;
+  static const double _kReflowFooterHeight = 20.0;
+  static const double _kReflowBottomSafetyCushion = 18.0;
+  static const double _kReflowVerticalChrome = _kReflowPageTopPad +
+      _kReflowPageBottomPad +
+      _kReflowHeaderHeight +
+      _kReflowHeaderGap +
+      _kReflowFooterGap +
+      _kReflowFooterHeight +
+      _kReflowBottomSafetyCushion;
+
+  void _ensureAsyncPaginationScheduled({
     required AppState appState,
     required BookReadingTheme theme,
     required Size viewportSize,
     required bool isFlipMode,
   }) {
     final chapters = _textContent?.chapters ?? const <BookChapterData>[];
+    if (chapters.isEmpty) return;
+
     final double hMargin =
         appState.bookHorizontalMargin.clamp(20.0, 96.0).toDouble();
     final double fontSize = appState.bookFontSize.clamp(13.0, 28.0).toDouble();
     final double lineHeight =
         appState.bookLineHeight.clamp(1.2, 2.2).toDouble();
 
-    // Reserve chrome/margins inside the reading page card so TextPainter fits cleanly.
-    final double flipFrameHorizontalInset = isFlipMode ? 24.0 : 28.0;
-    final double flipBottomReserve = isFlipMode ? 44.0 : 24.0;
-    final double headerAndFooterReserve = 82.0;
+    // Match BookPageFlipView(fillViewport: true) & ListView card dimensions pixel-for-pixel.
+    final bool isPortrait = (viewportSize.height - 34.0) >= viewportSize.width;
+    final double frameHorizontalInset = isFlipMode
+        ? ((isPortrait ? 16.0 : 32.0) + 16.0)
+        : 20.0;
+    final double frameVerticalInset = isFlipMode
+        ? (34.0 + (isPortrait ? 12.0 : 20.0))
+        : 20.0;
+
+    final double pageCardHeight = isFlipMode
+        ? math.max(240.0, viewportSize.height - frameVerticalInset)
+        : math.max(480.0, viewportSize.height - frameVerticalInset);
 
     final double contentWidth = math.max(
       140.0,
-      viewportSize.width - flipFrameHorizontalInset - (hMargin * 2.0),
+      viewportSize.width - frameHorizontalInset - (hMargin * 2.0),
     );
     final double contentHeight = math.max(
-      180.0,
-      viewportSize.height - flipBottomReserve - headerAndFooterReserve,
+      160.0,
+      pageCardHeight - _kReflowVerticalChrome,
     );
 
-    final String chaptersSig = chapters.isEmpty
-        ? '0'
-        : '${chapters.length}_${chapters.first.plainText.length}_${chapters.last.plainText.length}_${chapters.first.title.hashCode}';
+    final String chaptersSig =
+        '${chapters.length}_${chapters.first.plainText.length}_${chapters.last.plainText.length}_${chapters.first.title.hashCode}';
     final String cacheKey = [
       contentWidth.round(),
       contentHeight.round(),
@@ -195,60 +233,160 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
       chaptersSig,
     ].join('|');
 
-    if (_paginationCacheKey == cacheKey && _cachedPagination != null) {
-      return _cachedPagination!;
+    if (_paginationCacheKey == cacheKey || _inFlightPaginationKey == cacheKey) {
+      return;
     }
 
-    // Preserve current reading sentence anchor across reflows.
-    final BookPaginationResult? prevResult = _cachedPagination;
+    // Cancel any previous in-flight pagination immediately.
+    final int gen = ++_paginationGeneration;
+    _paginationDebounceTimer?.cancel();
+    _paginationDebounceTimer = null;
+    _inFlightPaginationKey = cacheKey;
+
+    final bool hadPreviousPagination = _cachedPagination != null;
     int anchorChar = _currentCharOffset;
-    if (prevResult != null && prevResult.pages.isNotEmpty) {
-      final int prevIdx =
-          _currentPageIndex.clamp(0, prevResult.pages.length - 1).toInt();
-      anchorChar = prevResult.pages[prevIdx].globalCharStart;
+    if (_cachedPagination != null && _cachedPagination!.pages.isNotEmpty) {
+      final int prevIdx = _currentPageIndex
+          .clamp(0, _cachedPagination!.pages.length - 1)
+          .toInt();
+      anchorChar = _cachedPagination!.pages[prevIdx].globalCharStart;
     }
 
-    final BookPaginationResult nextResult = BookPaginator.paginate(
-      chapters: chapters,
-      contentAreaSize: Size(contentWidth, contentHeight),
-      bodyStyle: _buildBodyStyle(appState, theme),
-      headingStyle: _buildHeadingStyle(appState, theme),
-    );
+    final TextStyle bodyStyle = _buildBodyStyle(appState, theme);
+    final TextStyle headingStyle = _buildHeadingStyle(appState, theme);
+    final Size contentSize = Size(contentWidth, contentHeight);
 
-    _paginationCacheKey = cacheKey;
-    _cachedPagination = nextResult;
+    void launch() {
+      if (!mounted || gen != _paginationGeneration) return;
+      _runAsyncPagination(
+        generation: gen,
+        cacheKey: cacheKey,
+        chapters: chapters,
+        contentSize: contentSize,
+        bodyStyle: bodyStyle,
+        headingStyle: headingStyle,
+        anchorChar: anchorChar,
+        hadPreviousPagination: hadPreviousPagination,
+      );
+    }
 
-    final int nextPageIdx;
-    if (prevResult != null) {
-      nextPageIdx = nextResult.pageIndexForCharOffset(anchorChar);
-    } else if (!_appliedInitialCharRestore &&
-        widget.initialPageIndex == null &&
-        _currentCharOffset > 0) {
-      _appliedInitialCharRestore = true;
-      nextPageIdx = nextResult.pageIndexForCharOffset(_currentCharOffset);
+    if (!hadPreviousPagination) {
+      // First open: start immediately on the next frame (0ms debounce).
+      WidgetsBinding.instance.addPostFrameCallback((_) => launch());
     } else {
-      _appliedInitialCharRestore = true;
-      nextPageIdx =
-          _currentPageIndex.clamp(0, math.max(0, nextResult.pages.length - 1)).toInt();
+      // Live typography/layout reflow: debounce 130ms so sliders stay 144Hz smooth.
+      _paginationDebounceTimer = Timer(
+        const Duration(milliseconds: 130),
+        launch,
+      );
     }
+  }
 
-    if (nextPageIdx != _currentPageIndex) {
-      _currentPageIndex = nextPageIdx;
-      if (nextResult.pages.isNotEmpty) {
-        _currentCharOffset = nextResult.pages[nextPageIdx].globalCharStart;
-      }
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (_pageController.hasClients) {
-          _pageController.jumpToPage(nextPageIdx);
-        }
-        setState(() {});
-      });
-    } else if (nextResult.pages.isNotEmpty) {
-      _currentCharOffset = nextResult.pages[nextPageIdx].globalCharStart;
-    }
+  void _runAsyncPagination({
+    required int generation,
+    required String cacheKey,
+    required List<BookChapterData> chapters,
+    required Size contentSize,
+    required TextStyle bodyStyle,
+    required TextStyle headingStyle,
+    required int anchorChar,
+    required bool hadPreviousPagination,
+  }) {
+    _isPaginating = true;
+    bool syncedAnchorOnce = false;
 
-    return nextResult;
+    unawaited(
+      BookPaginator.paginateAsync(
+        chapters: chapters,
+        contentAreaSize: contentSize,
+        bodyStyle: bodyStyle,
+        headingStyle: headingStyle,
+        targetCharOffset: anchorChar,
+        frameBudgetMs: 6,
+        isCancelled: () => !mounted || generation != _paginationGeneration,
+        onProgress: (BookPaginationResult partial, bool isComplete) {
+          if (!mounted || generation != _paginationGeneration) return;
+
+          final bool reachedAnchor = isComplete ||
+              anchorChar <= 0 ||
+              (partial.pages.isNotEmpty &&
+                  partial.pages.last.globalCharEnd >= anchorChar);
+
+          int nextPageIdx = _currentPageIndex;
+          bool shouldJumpPage = false;
+
+          if (!syncedAnchorOnce && reachedAnchor && partial.pages.isNotEmpty) {
+            syncedAnchorOnce = true;
+            if (hadPreviousPagination) {
+              nextPageIdx = partial.pageIndexForCharOffset(anchorChar);
+              shouldJumpPage = true;
+            } else if (!_appliedInitialCharRestore &&
+                widget.initialPageIndex == null &&
+                anchorChar > 0) {
+              _appliedInitialCharRestore = true;
+              nextPageIdx = partial.pageIndexForCharOffset(anchorChar);
+              shouldJumpPage = true;
+            } else {
+              _appliedInitialCharRestore = true;
+              nextPageIdx = _currentPageIndex
+                  .clamp(0, math.max(0, partial.pages.length - 1))
+                  .toInt();
+              shouldJumpPage = nextPageIdx > 0;
+            }
+          } else if (partial.pages.isNotEmpty) {
+            nextPageIdx = _currentPageIndex
+                .clamp(0, math.max(0, partial.pages.length - 1))
+                .toInt();
+          }
+
+          setState(() {
+            _cachedPagination = partial;
+            if (isComplete) {
+              _paginationCacheKey = cacheKey;
+              _inFlightPaginationKey = null;
+              _isPaginating = false;
+            }
+            _currentPageIndex = nextPageIdx;
+            if (partial.pages.isNotEmpty &&
+                nextPageIdx >= 0 &&
+                nextPageIdx < partial.pages.length) {
+              _currentCharOffset = partial.pages[nextPageIdx].globalCharStart;
+            }
+          });
+
+          if (shouldJumpPage) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || generation != _paginationGeneration) return;
+              if (_pageController.hasClients) {
+                _pageController.jumpToPage(nextPageIdx);
+              }
+            });
+          }
+
+          if (isComplete && partial.pages.isNotEmpty) {
+            final int finalTotal = partial.pages.length;
+            if (_lastPersistedBookTotalPages != finalTotal) {
+              _lastPersistedBookTotalPages = finalTotal;
+              final Notebook? liveNb =
+                  _appStateRef.getNotebookById(widget.bookId);
+              if (liveNb != null && liveNb.bookTotalPages != finalTotal) {
+                unawaited(
+                  _appStateRef.saveNotebookViewportState(
+                    liveNb.id,
+                    lastPageIndex: nextPageIdx
+                        .clamp(0, math.max(0, finalTotal - 1))
+                        .toInt(),
+                    lastScrollOffsetY: _currentCharOffset.toDouble(),
+                    bookTotalPages: finalTotal,
+                    flushImmediately: true,
+                  ),
+                );
+              }
+            }
+          }
+        },
+      ),
+    );
   }
 
   void _scheduleSaveReadingProgress() {
@@ -264,9 +402,16 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     _hasReadingProgressDirty = false;
     final Notebook? nb = _appStateRef.getNotebookById(widget.bookId);
     if (nb == null) return;
-    final int safeNotebookPageIdx = nb.pages.isEmpty
+    final int? resolvedBookTotalPages = _hasReflowableChapters
+        ? (_cachedPagination?.pages.length ?? nb.bookTotalPages)
+        : null;
+    final int effectiveTotal = math.max(
+      nb.pages.length,
+      resolvedBookTotalPages ?? 0,
+    );
+    final int safeNotebookPageIdx = effectiveTotal <= 0
         ? 0
-        : _currentPageIndex.clamp(0, nb.pages.length - 1).toInt();
+        : _currentPageIndex.clamp(0, effectiveTotal - 1).toInt();
     final double? savedCharOffset =
         _hasReflowableChapters ? _currentCharOffset.toDouble() : null;
     unawaited(
@@ -274,6 +419,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
         nb.id,
         lastPageIndex: safeNotebookPageIdx,
         lastScrollOffsetY: savedCharOffset,
+        bookTotalPages: resolvedBookTotalPages,
         flushImmediately: flushImmediately,
       ),
     );
@@ -553,78 +699,224 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
             : _textContent!.sourceFormat.toUpperCase())
         : 'PDF';
 
-    return LayoutBuilder(
-      builder: (ctx, rootConstraints) {
-        final double topBarReserve = _chromeVisible ? 52.0 : 0.0;
-        final Size readerViewport = Size(
-          math.max(240.0, rootConstraints.maxWidth),
-          math.max(320.0, rootConstraints.maxHeight - topBarReserve),
-        );
+    final BookPaginationResult? pagination =
+        isReflowable ? _cachedPagination : null;
+    final int totalPages = isReflowable
+        ? math.max(
+            1,
+            pagination?.pages.length ?? book.bookTotalPages ?? book.pages.length,
+          )
+        : math.max(1, book.pages.length);
+    final int safePageIdx = _currentPageIndex.clamp(0, totalPages - 1).toInt();
+    final bool isBookmarked = _isCurrentPageBookmarked(book, safePageIdx);
+    final bool showOpeningLoader =
+        _isLoadingContent || (isReflowable && pagination == null);
 
-        final BookPaginationResult? pagination = isReflowable
-            ? _resolvePagination(
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: theme.backdropColor,
+      endDrawer: _BookSettingsDrawer(
+        book: book,
+        appState: appState,
+        currentPageIndex: safePageIdx,
+        totalPages: totalPages,
+        isPaginating: _isPaginating,
+        formatBadge: formatBadge,
+        isReflowable: isReflowable,
+        isCurrentPageBookmarked: isBookmarked,
+        onSwitchViewMode: (mode) =>
+            _switchBookViewMode(mode, totalPages: totalPages),
+        onToggleBookmark: () => _toggleCurrentPageBookmark(book, safePageIdx),
+        onOpenTocAndTts: () => unawaited(
+          _openTocAndToolsSheet(
+            appState: appState,
+            book: book,
+            safePageIdx: safePageIdx,
+            totalPages: totalPages,
+            viewMode: viewMode,
+            pagination: pagination,
+            initialTabIndex: 0,
+          ),
+        ),
+        onOpenExcerptToNote: () => unawaited(
+          _openTocAndToolsSheet(
+            appState: appState,
+            book: book,
+            safePageIdx: safePageIdx,
+            totalPages: totalPages,
+            viewMode: viewMode,
+            pagination: pagination,
+            initialTabIndex: 1,
+          ),
+        ),
+        onCheckForUpdate: () => unawaited(_handleCheckForUpdate()),
+      ),
+      body: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (ctx, safeConstraints) {
+            // Invariant full SafeArea viewport: toggling _chromeVisible NEVER changes
+            // viewportSize and NEVER triggers re-pagination!
+            final Size readerViewport = Size(
+              math.max(240.0, safeConstraints.maxWidth),
+              math.max(320.0, safeConstraints.maxHeight),
+            );
+
+            if (isReflowable && !_isLoadingContent) {
+              _ensureAsyncPaginationScheduled(
                 appState: appState,
                 theme: theme,
                 viewportSize: readerViewport,
                 isFlipMode: viewMode == BookViewMode.flip,
-              )
-            : null;
+              );
+            }
 
-        final int totalPages = isReflowable
-            ? math.max(1, pagination!.pages.length)
-            : math.max(1, book.pages.length);
-        final int safePageIdx =
-            _currentPageIndex.clamp(0, totalPages - 1).toInt();
-        final bool isBookmarked = _isCurrentPageBookmarked(book, safePageIdx);
-
-        return Scaffold(
-          key: _scaffoldKey,
-          backgroundColor: theme.backdropColor,
-          endDrawer: _BookSettingsDrawer(
-            book: book,
-            appState: appState,
-            currentPageIndex: safePageIdx,
-            totalPages: totalPages,
-            formatBadge: formatBadge,
-            isReflowable: isReflowable,
-            isCurrentPageBookmarked: isBookmarked,
-            onSwitchViewMode: (mode) =>
-                _switchBookViewMode(mode, totalPages: totalPages),
-            onToggleBookmark: () =>
-                _toggleCurrentPageBookmark(book, safePageIdx),
-            onOpenTocAndTts: () => unawaited(
-              _openTocAndToolsSheet(
-                appState: appState,
-                book: book,
-                safePageIdx: safePageIdx,
-                totalPages: totalPages,
-                viewMode: viewMode,
-                pagination: pagination,
-                initialTabIndex: 0,
-              ),
-            ),
-            onOpenExcerptToNote: () => unawaited(
-              _openTocAndToolsSheet(
-                appState: appState,
-                book: book,
-                safePageIdx: safePageIdx,
-                totalPages: totalPages,
-                viewMode: viewMode,
-                pagination: pagination,
-                initialTabIndex: 1,
-              ),
-            ),
-            onCheckForUpdate: () => unawaited(_handleCheckForUpdate()),
-          ),
-          body: SafeArea(
-            bottom: false,
-            child: Column(
+            return Stack(
               children: [
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  child: _chromeVisible
-                      ? _BookTopBar(
+                if (showOpeningLoader)
+                  Positioned.fill(
+                    child: _BookPaperSurface(
+                      theme: theme,
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 24,
+                              height: 24,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.4,
+                                color: _kReaderAccent,
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              'Đang mở sách...',
+                              textScaler: TextScaler.noScaling,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: theme.textColor.withAlpha(180),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else if (viewMode == BookViewMode.flip)
+                  Positioned.fill(
+                    child: BookPageFlipView(
+                      pageController: _pageController,
+                      pageCount: totalPages,
+                      currentPageIndex: safePageIdx,
+                      canSwipeFlip: true,
+                      allowTapEdgeFlip: true,
+                      isDarkBackdrop: false,
+                      fillViewport: isReflowable,
+                      customBackdropColor: theme.backdropColor,
+                      onPageChanged: (i) => _onPageIndexChanged(
+                        i,
+                        pagination: pagination,
+                        totalPages: totalPages,
+                      ),
+                      onFlipSoundTrigger: (forward, intensity) {
+                        unawaited(
+                          BookFlipSoundService.instance.playFlip(
+                            enabled: appState.bookFlipSoundEnabled,
+                            volume: appState.bookFlipSoundVolume,
+                            forward: forward,
+                            intensity: intensity,
+                          ),
+                        );
+                      },
+                      pageBuilder: (ctx, i) => _buildPageContent(
+                        appState: appState,
+                        book: book,
+                        theme: theme,
+                        pageIndex: i,
+                        totalPages: totalPages,
+                        isReflowable: isReflowable,
+                        pagination: pagination,
+                        viewportSize: readerViewport,
+                      ),
+                      pageSizeForIndex: (i) {
+                        if (isReflowable) {
+                          return Size(
+                            math.max(240.0, readerViewport.width - 16.0),
+                            math.max(320.0, readerViewport.height - 40.0),
+                          );
+                        }
+                        final int safeI = i
+                            .clamp(0, math.max(0, book.pages.length - 1))
+                            .toInt();
+                        final NotePage p = book.pages[safeI];
+                        return PaperMetrics.pageSize(
+                          isLandscape: p.isLandscape,
+                          isInfiniteWhiteboard: p.isInfiniteWhiteboard,
+                        );
+                      },
+                    ),
+                  )
+                else
+                  Positioned.fill(
+                    child: _buildScrollModeList(
+                      appState: appState,
+                      book: book,
+                      theme: theme,
+                      totalPages: totalPages,
+                      isReflowable: isReflowable,
+                      pagination: pagination,
+                      viewportSize: readerViewport,
+                    ),
+                  ),
+
+                // Auto-collapsing right-edge page scrubber (never obscures portrait text when idle!)
+                if (!showOpeningLoader && totalPages > 1)
+                  Positioned(
+                    right: 0,
+                    top: 50,
+                    bottom: 0,
+                    child: BookEdgeScrubber(
+                      currentPageIndex: safePageIdx,
+                      totalPages: totalPages,
+                      accentColor: _kReaderAccent,
+                      isDark: false,
+                      onScrubToPage: (idx) => _jumpToPage(
+                        idx,
+                        totalPages: totalPages,
+                        viewMode: viewMode,
+                        pagination: pagination,
+                      ),
+                      onTapPill: () => unawaited(
+                        _openTocAndToolsSheet(
+                          appState: appState,
+                          book: book,
+                          safePageIdx: safePageIdx,
+                          totalPages: totalPages,
+                          viewMode: viewMode,
+                          pagination: pagination,
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // Floating Top Bar Overlay — never alters reader viewport dimensions!
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    ignoring: !_chromeVisible,
+                    child: AnimatedSlide(
+                      offset:
+                          _chromeVisible ? Offset.zero : const Offset(0, -1),
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: AnimatedOpacity(
+                        opacity: _chromeVisible ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 160),
+                        child: _BookTopBar(
                           bookTitle: book.title,
                           theme: theme,
                           viewMode: viewMode,
@@ -655,114 +947,16 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                               _toggleCurrentPageBookmark(book, safePageIdx),
                           onOpenSettings: () =>
                               _scaffoldKey.currentState?.openEndDrawer(),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                Expanded(
-                  child: Stack(
-                    children: [
-                      if (_isLoadingContent && book.pages.isEmpty)
-                        const Center(child: CircularProgressIndicator())
-                      else if (viewMode == BookViewMode.flip)
-                        BookPageFlipView(
-                          pageController: _pageController,
-                          pageCount: totalPages,
-                          currentPageIndex: safePageIdx,
-                          canSwipeFlip: true,
-                          allowTapEdgeFlip: true,
-                          isDarkBackdrop: false,
-                          fillViewport: isReflowable,
-                          customBackdropColor: theme.backdropColor,
-                          onPageChanged: (i) => _onPageIndexChanged(
-                            i,
-                            pagination: pagination,
-                            totalPages: totalPages,
-                          ),
-                          onFlipSoundTrigger: (forward, intensity) {
-                            unawaited(
-                              BookFlipSoundService.instance.playFlip(
-                                enabled: appState.bookFlipSoundEnabled,
-                                volume: appState.bookFlipSoundVolume,
-                                forward: forward,
-                                intensity: intensity,
-                              ),
-                            );
-                          },
-                          pageBuilder: (ctx, i) => _buildPageContent(
-                            appState: appState,
-                            book: book,
-                            theme: theme,
-                            pageIndex: i,
-                            totalPages: totalPages,
-                            isReflowable: isReflowable,
-                            pagination: pagination,
-                            viewportSize: readerViewport,
-                          ),
-                          pageSizeForIndex: (i) {
-                            if (isReflowable) {
-                              return Size(
-                                math.max(240.0, readerViewport.width - 16.0),
-                                math.max(320.0, readerViewport.height - 40.0),
-                              );
-                            }
-                            final int safeI = i
-                                .clamp(0, math.max(0, book.pages.length - 1))
-                                .toInt();
-                            final NotePage p = book.pages[safeI];
-                            return PaperMetrics.pageSize(
-                              isLandscape: p.isLandscape,
-                              isInfiniteWhiteboard: p.isInfiniteWhiteboard,
-                            );
-                          },
-                        )
-                      else
-                        _buildScrollModeList(
-                          appState: appState,
-                          book: book,
-                          theme: theme,
-                          totalPages: totalPages,
-                          isReflowable: isReflowable,
-                          pagination: pagination,
-                          viewportSize: readerViewport,
                         ),
-
-                      // Auto-collapsing right-edge page scrubber (never obscures portrait text when idle!)
-                      if (totalPages > 1)
-                        Positioned(
-                          right: 0,
-                          top: 0,
-                          bottom: 0,
-                          child: BookEdgeScrubber(
-                            currentPageIndex: safePageIdx,
-                            totalPages: totalPages,
-                            accentColor: _kReaderAccent,
-                            isDark: false,
-                            onScrubToPage: (idx) => _jumpToPage(
-                              idx,
-                              totalPages: totalPages,
-                              viewMode: viewMode,
-                              pagination: pagination,
-                            ),
-                            onTapPill: () => unawaited(
-                              _openTocAndToolsSheet(
-                                appState: appState,
-                                book: book,
-                                safePageIdx: safePageIdx,
-                                totalPages: totalPages,
-                                viewMode: viewMode,
-                                pagination: pagination,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ],
-            ),
-          ),
-        );
-      },
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -904,13 +1098,18 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     return _BookPaperSurface(
       theme: theme,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(hMargin, 14, hMargin, 12),
+        padding: EdgeInsets.fromLTRB(
+          hMargin,
+          _kReflowPageTopPad,
+          hMargin,
+          _kReflowPageBottomPad,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             // Subtle running chapter header
             SizedBox(
-              height: 22,
+              height: _kReflowHeaderHeight,
               child: Row(
                 children: [
                   Expanded(
@@ -918,6 +1117,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                       page.chapterTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      textScaler: TextScaler.noScaling,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w500,
@@ -937,7 +1137,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: _kReflowHeaderGap),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -945,6 +1145,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                   if (page.isChapterStart && page.chapterTitle.isNotEmpty) ...[
                     Text(
                       page.chapterTitle,
+                      textScaler: TextScaler.noScaling,
                       style: headingStyle,
                     ),
                     const SizedBox(height: 16),
@@ -952,6 +1153,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                   Expanded(
                     child: Text(
                       page.text,
+                      textScaler: TextScaler.noScaling,
                       style: bodyStyle,
                       softWrap: true,
                     ),
@@ -959,17 +1161,18 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                 ],
               ),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: _kReflowFooterGap),
             // Subtle running page footer
             SizedBox(
-              height: 20,
+              height: _kReflowFooterHeight,
               child: Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'Trang ${page.pageIndex + 1} / $totalPages',
+                      'Trang ${page.pageIndex + 1} / $totalPages${_isPaginating ? '+' : ''}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      textScaler: TextScaler.noScaling,
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -980,6 +1183,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
                   const SizedBox(width: 8),
                   Text(
                     '$percent%',
+                    textScaler: TextScaler.noScaling,
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -1328,6 +1532,7 @@ class _BookSettingsDrawer extends StatelessWidget {
   final AppState appState;
   final int currentPageIndex;
   final int totalPages;
+  final bool isPaginating;
   final String formatBadge;
   final bool isReflowable;
   final bool isCurrentPageBookmarked;
@@ -1342,6 +1547,7 @@ class _BookSettingsDrawer extends StatelessWidget {
     required this.appState,
     required this.currentPageIndex,
     required this.totalPages,
+    this.isPaginating = false,
     required this.formatBadge,
     required this.isReflowable,
     required this.isCurrentPageBookmarked,
@@ -1387,7 +1593,7 @@ class _BookSettingsDrawer extends StatelessWidget {
               children: [
                 Expanded(
                   child: Text(
-                    'Trang ${currentPageIndex + 1} / $totalPages',
+                    'Trang ${currentPageIndex + 1} / $totalPages${isPaginating ? '+' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(

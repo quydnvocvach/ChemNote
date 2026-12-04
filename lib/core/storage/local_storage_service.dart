@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -384,6 +385,16 @@ class LocalStorageService {
       if (!await file.exists()) return null;
       final raw = await file.readAsString();
       if (raw.trim().isEmpty) return null;
+      if (!kIsWeb && raw.length >= 65536) {
+        try {
+          return await Isolate.run<Map<String, dynamic>?>(() {
+            final d = jsonDecode(raw);
+            return d is Map<String, dynamic> ? d : null;
+          });
+        } catch (_) {
+          // Fallback an toàn về giải mã trực tiếp nếu môi trường không hỗ trợ Isolate.
+        }
+      }
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) return decoded;
       return null;

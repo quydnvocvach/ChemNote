@@ -1438,18 +1438,28 @@ class AppState extends ChangeNotifier {
     double? lastScrollOffsetX,
     double? lastScrollOffsetY,
     double? lastZoomScale,
+    int? bookTotalPages,
     bool flushImmediately = false,
   }) async {
     final notebook = getNotebookById(notebookId);
     if (notebook == null) return;
-    final int clampedIdx = notebook.pages.isEmpty
+    final int? resolvedBookTotalPages =
+        (bookTotalPages != null && bookTotalPages > 0)
+            ? bookTotalPages
+            : notebook.bookTotalPages;
+    final int effectiveTotalPages = math.max(
+      notebook.pages.length,
+      resolvedBookTotalPages ?? 0,
+    );
+    final int clampedIdx = effectiveTotalPages <= 0
         ? 0
-        : lastPageIndex.clamp(0, notebook.pages.length - 1);
+        : lastPageIndex.clamp(0, effectiveTotalPages - 1).toInt();
     final updated = notebook.copyWith(
       lastPageIndex: clampedIdx,
       lastScrollOffsetX: lastScrollOffsetX,
       lastScrollOffsetY: lastScrollOffsetY,
       lastZoomScale: lastZoomScale,
+      bookTotalPages: resolvedBookTotalPages,
     );
     _notebooks =
         _notebooks.map((n) => n.id == notebookId ? updated : n).toList();
@@ -1460,6 +1470,7 @@ class AppState extends ChangeNotifier {
         lastScrollOffsetX: lastScrollOffsetX,
         lastScrollOffsetY: lastScrollOffsetY,
         lastZoomScale: lastZoomScale,
+        bookTotalPages: resolvedBookTotalPages,
       );
     }
     if (flushImmediately) {

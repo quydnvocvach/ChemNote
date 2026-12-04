@@ -160,24 +160,21 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.10.0 with APK
+      - name: Publish Release v3.10.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.10.0
-          name: ChemNote Pro v3.10.0 (Trình đọc sách tức thì, âm thanh lật giấy thật + chỉnh âm lượng, 4 nền giấy thật & thanh trượt tự thu gọn)
+          tag_name: v3.10.1
+          name: ChemNote Pro v3.10.1 (Sửa triệt để lag/treo ANR khi mở sách dài 800+ trang & lỗi cắt dòng đáy)
           body: |
-            ### ChemNote Pro v3.10.0
-            - **Trình đọc sách chuyên biệt tức thì (`BookReaderScreen`):**
-              - Nhập và mở ngay lập tức sách **EPUB, MOBI, PRC, TXT, MD** (< 0.5 giây, bỏ hoàn toàn bước chuyển sang PDF chậm chạp), tách biệt hoàn toàn khỏi thanh công cụ viết tay của Ghi chú để tối ưu tập trung đọc.
-              - Động cơ phân trang tức thì (`BookPaginator`) giữ nguyên đúng câu đang đọc khi thay đổi phông chữ, cỡ chữ (`13–28pt`), giãn dòng (`1.2–2.2`) hay lề ngang (`20–96px`).
-              - Giữ nguyên khả năng trích đoạn từ trang sách sang sổ ghi chú ChemNote để viết M-Pencil 3.
-            - **Âm thanh lật giấy thu âm thật & Thanh chỉnh âm lượng (`0%–100%`):**
-              - Thay âm tổng hợp bằng **4 bản thu âm tiếng lật trang giấy thật** (`page_flip_real_{0,1,2,back}.wav`) phát qua pipeline 3 tầng (`SoundPool` → `AudioTrack MODE_STREAM` → `MediaPlayer` với `USAGE_MEDIA` + `CONTENT_TYPE_MUSIC`), mượt và chuẩn trên Huawei MatePad HarmonyOS.
-              - Bổ sung thanh trượt **Âm lượng lật giấy (`0%–100%`)** kèm nghe thử tức thì ngay trong ngăn cài đặt 3 chấm.
-            - **4 bề mặt giấy đọc chân thật:**
-              - **Trắng**, **Kem**, **Giấy mịn** (`paper_matte.jpg`) và **Kraft vàng nhạt** (`paper_kraft.jpg`) áp dụng tức thì cho cả sách Ebook lẫn phủ kết cấu giấy thật nhẹ lên sách PDF/DOCX.
-            - **Thanh trượt chuyển trang tự thu gọn ở mép phải (`BookEdgeScrubber`):**
-              - Bình thường thu gọn thành vạch mảnh bán trong suốt không che chữ; chạm hoặc vuốt dọc sẽ mở rộng hiển thị `Trang X / Y` để tua nhanh và tự thu gọn lại sau 1.8 giây.
+            ### ChemNote Pro v3.10.1
+            - **Sửa triệt để lag & treo ANR ("ChemNote hiện không phản hồi") khi mở tiểu thuyết / sách dài 800+ trang:**
+              - Thay thuật toán tìm kiếm nhị phân từng trang bằng động cơ phân trang 1 lượt **`computeLineMetrics()`** nhanh hơn **~30 lần**, cắt 5–10 trang trên mỗi lần đo `TextPainter`.
+              - Chuyển 100% quá trình phân trang sang **bất đồng bộ chia lát thời gian (`paginateAsync`, 6ms/lát)** kèm debounce `130ms` khi kéo thanh cỡ chữ/giãn dòng/lề và giải mã JSON sidecar sách lớn (`>= 64KB`) trên **Isolate nền (`Isolate.run`)**, giúp mở sách 800+ trang tức thì không đứng hình.
+              - Đưa thanh tiêu đề sách (`_BookTopBar`) nổi trên `Stack` để chạm ẩn/hiện thanh điều khiển không làm đổi chiều cao khung đọc hay gây dàn trang lại.
+            - **Khắc phục 100% lỗi cắt chữ ở dòng cuối trang:**
+              - Khóa chuẩn `TextScaler.noScaling` đồng bộ pixel-for-pixel giữa `BookPaginator` và `BookReaderScreen` (bất kể tỷ lệ chữ hệ thống HarmonyOS) kèm khoảng đệm an toàn phía trên chỉ số trang `Trang X / Y`.
+            - **Hiển thị chính xác tiến độ & tổng số trang trên Kệ Sách:**
+              - Lưu `bookTotalPages` thực tế sau khi phân trang sách Ebook để thẻ **Tiếp tục đọc** và kệ bìa hiển thị đúng ví dụ `Trang 24 / 808 · 3%` thay vì `Trang 1 / 1 · 0%`.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

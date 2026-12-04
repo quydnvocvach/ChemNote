@@ -1742,8 +1742,9 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       );
 
       // Interleave runAsync + pump so each chained dart:io await inside
-      // BookReaderScreen._loadBookContent() completes cleanly in FakeAsync.
-      for (int i = 0; i < 16; i++) {
+      // BookReaderScreen._loadBookContent() and async BookPaginator.paginateAsync()
+      // completes cleanly in FakeAsync without hitting pumpAndSettle on the spinner.
+      for (int i = 0; i < 24; i++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 25)),
         );
@@ -1794,15 +1795,266 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
       await tester.pumpAndSettle();
       expect(appState.bookReadingTheme, BookReadingTheme.kraftYellow);
 
-      // Instant reflow when font size changes (no PDF reconversion needed)
+      // Instant async reflow when font size changes (fire 130ms slider debounce + settle)
       appState.setBookFontSize(24.0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 160));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       expect(appState.bookFontSize, closeTo(24.0, 0.01));
 
+      // Reflowable book persists accurate paginated total pages back to Notebook
+      final updatedBook = appState.getNotebookById(book.id);
+      expect(updatedBook?.bookTotalPages, isNotNull);
+      expect(updatedBook!.bookTotalPages!, greaterThan(1));
+
       // Unmount widget tree cleanly before synchronous addTearDown cleanup
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+  });
+
+  group('v3.10.1: Zero-ANR Async Paginator Stress, Off-Isolate Decode & BookTotalPages', () {
+    test('Notebook.bookTotalPages round-trip, BookProgressInfo accuracy & AppState viewport preservation', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final now = DateTime.utc(2026, 12, 4, 9, 0);
+
+      // 1. Model serialization round-trip + backward compatibility
+      final book = Notebook(
+        id: 'novel-808',
+        title: 'Lược Sử Vạn Vật',
+        pages: [_makePage('p0', 0, now)],
+        createdAt: now,
+        updatedAt: now,
+        lastPageIndex: 23,
+        isBook: true,
+        bookAuthor: 'Bill Bryson',
+        bookTotalPages: 808,
+      );
+
+      final json = book.toJson();
+      expect(json['bookTotalPages'], 808);
+      final parsed = Notebook.fromJson(json);
+      expect(parsed.bookTotalPages, 808);
+      expect(parsed.lastPageIndex, 23);
+
+      // Legacy JSON without bookTotalPages defaults to null safely
+      final legacyJson = Map<String, dynamic>.from(json)
+        ..remove('bookTotalPages');
+      final legacyParsed = Notebook.fromJson(legacyJson);
+      expect(legacyParsed.bookTotalPages, isNull);
+
+      // copyWith clearBookTotalPages clears cleanly
+      final cleared = parsed.copyWith(clearBookTotalPages: true);
+      expect(cleared.bookTotalPages, isNull);
+
+      // 2. BookProgressInfo reports accurate reflowable totalPages & percent
+      final progress = BookProgressInfo.fromNotebook(parsed);
+      expect(progress.totalPages, 808);
+      expect(progress.currentPageNumber, 24);
+      expect(progress.progress, closeTo(24 / 808, 0.001));
+      expect(progress.percent, 3);
+      expect(progress.isReading, isTrue);
+      expect(progress.isFinished, isFalse);
+
+      // 3. AppState.saveNotebookViewportState preserves high page index + bookTotalPages
+      final tempDir =
+          Directory.systemTemp.createTempSync('chemnote_totalpages_');
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: tempDir),
+      );
+      try {
+        final created = await appState.createBook(
+          title: 'Lược Sử Vạn Vật',
+          author: 'Bill Bryson',
+          pages: [_makePage('np-0', 0, now)],
+          useFirstPageAsCover: false,
+        );
+        final originalUpdatedAt = created.updatedAt;
+        await appState.saveNotebookViewportState(
+          created.id,
+          lastPageIndex: 23,
+          lastScrollOffsetY: 14500.0,
+          bookTotalPages: 808,
+          flushImmediately: true,
+        );
+        final saved = appState.getNotebookById(created.id)!;
+        expect(saved.bookTotalPages, 808);
+        expect(saved.lastPageIndex, 23);
+        expect(saved.lastScrollOffsetY, closeTo(14500.0, 0.01));
+        expect(saved.updatedAt, originalUpdatedAt);
+      } finally {
+        await appState.flushPendingSaves();
+        await appState.storage.flushSidecarWrites();
+        appState.dispose();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('LocalStorageService.loadBookContent decodes large >=64KB sidecar cleanly via Isolate.run', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tempDir =
+          Directory.systemTemp.createTempSync('chemnote_large_sidecar_');
+      final storage = LocalStorageService(baseDirectory: tempDir);
+      try {
+        final bigChapter = List.filled(
+          900,
+          'Vũ trụ giãn nở với tốc độ đáng kinh ngạc kể từ vụ nổ lớn Big Bang.',
+        ).join(' ');
+        final content = BookTextContent(
+          bookId: 'large-novel-1',
+          sourceFormat: 'epub',
+          toc: const [
+            BookTocEntry(title: 'Chương 1: Khởi nguyên', pageIndex: 0, level: 0),
+          ],
+          pageTexts: [bigChapter],
+          chapters: [
+            BookChapterData(
+              title: 'Chương 1: Khởi nguyên',
+              htmlBody: '<p>$bigChapter</p>',
+              plainText: bigChapter,
+            ),
+          ],
+        );
+        final encodedLen = jsonEncode(content.toJson()).length;
+        expect(encodedLen, greaterThanOrEqualTo(65536));
+
+        await storage.saveBookContent(content.bookId, content.toJson());
+        final rawMap = await storage.loadBookContent(content.bookId);
+        expect(rawMap, isNotNull);
+        final restored = BookTextContent.fromJson(rawMap!);
+        expect(restored.bookId, 'large-novel-1');
+        expect(restored.chapters.length, 1);
+        expect(restored.chapters.first.plainText.length, bigChapter.length);
+      } finally {
+        await storage.flushSidecarWrites();
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
+        }
+      }
+    });
+
+    test('BookPaginator.paginate & paginateAsync handle 160K+ char novel with zero dropped chars, progress callbacks, and cancellation', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // Build realistic 10-chapter ~165,000+ char novel
+      final chapters = <BookChapterData>[];
+      for (int c = 1; c <= 10; c++) {
+        final paraA = List.filled(
+          95,
+          'Chương $c kể về hành trình khám phá khoa học tự nhiên từ nguyên tử nhỏ bé đến thiên hà xa xôi.',
+        ).join(' ');
+        final paraB = List.filled(
+          85,
+          'Mỗi bước tiến của vật lý và hóa học đều mở ra một chân trời nhận thức mới cho nhân loại.',
+        ).join(' ');
+        final body = '$paraA\n\n$paraB';
+        chapters.add(
+          BookChapterData(
+            title: 'Chương $c: Hành trình tri thức',
+            htmlBody: '<p>$paraA</p><p>$paraB</p>',
+            plainText: body,
+          ),
+        );
+      }
+
+      const contentArea = Size(340, 520);
+      const bodyStyle = TextStyle(fontSize: 17, height: 1.55);
+      const headingStyle = TextStyle(
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        height: 1.32,
+      );
+
+      // 1. Synchronous single-pass line-metrics pagination
+      final syncRes = BookPaginator.paginate(
+        chapters: chapters,
+        contentAreaSize: contentArea,
+        bodyStyle: bodyStyle,
+        headingStyle: headingStyle,
+      );
+      expect(syncRes.totalChars, greaterThan(160000));
+      expect(syncRes.pages.length, greaterThan(80));
+      expect(syncRes.toc.length, 10);
+
+      // Verify zero dropped / duplicated non-whitespace characters across all 160K+ chars
+      final wsRegExp = RegExp(r'\s+');
+      final expectedNonWs = chapters
+          .map((ch) => ch.plainText.replaceAll(wsRegExp, ''))
+          .join();
+      final actualNonWs = syncRes.pages
+          .map((p) => p.text.replaceAll(wsRegExp, ''))
+          .join();
+      expect(actualNonWs.length, expectedNonWs.length);
+      expect(actualNonWs, expectedNonWs);
+
+      // Verify char anchor lookup accuracy in middle of novel
+      final int midAnchor = syncRes.totalChars ~/ 2;
+      final int syncMidPage = syncRes.pageIndexForCharOffset(midAnchor);
+      expect(syncMidPage, inInclusiveRange(1, syncRes.pages.length - 1));
+      expect(
+        syncRes.pages[syncMidPage].globalCharStart,
+        lessThanOrEqualTo(midAnchor),
+      );
+      expect(
+        syncRes.pages[syncMidPage].globalCharEnd,
+        greaterThanOrEqualTo(midAnchor),
+      );
+
+      // 2. Time-sliced async pagination produces identical result with progress callbacks
+      int partialCount = 0;
+      int completeCount = 0;
+      int lastPartialPages = 0;
+
+      final asyncRes = await BookPaginator.paginateAsync(
+        chapters: chapters,
+        contentAreaSize: contentArea,
+        bodyStyle: bodyStyle,
+        headingStyle: headingStyle,
+        targetCharOffset: midAnchor,
+        frameBudgetMs: 6,
+        onProgress: (partial, isComplete) {
+          if (isComplete) {
+            completeCount++;
+          } else {
+            partialCount++;
+            expect(partial.pages.length, greaterThanOrEqualTo(lastPartialPages));
+            lastPartialPages = partial.pages.length;
+          }
+        },
+      );
+
+      expect(partialCount, greaterThanOrEqualTo(1));
+      expect(completeCount, 1);
+      expect(asyncRes.pages.length, syncRes.pages.length);
+      expect(asyncRes.totalChars, syncRes.totalChars);
+      expect(asyncRes.toc.length, 10);
+      expect(asyncRes.pageIndexForCharOffset(midAnchor), syncMidPage);
+
+      // 3. Cancellation stops early without firing isComplete: true
+      bool cancelled = false;
+      bool firedCompleteAfterCancel = false;
+      final cancelledRes = await BookPaginator.paginateAsync(
+        chapters: chapters,
+        contentAreaSize: contentArea,
+        bodyStyle: bodyStyle,
+        headingStyle: headingStyle,
+        targetCharOffset: 0,
+        frameBudgetMs: 1,
+        isCancelled: () => cancelled,
+        onProgress: (partial, isComplete) {
+          if (isComplete) {
+            firedCompleteAfterCancel = true;
+          } else {
+            cancelled = true;
+          }
+        },
+      );
+      expect(cancelled, isTrue);
+      expect(firedCompleteAfterCancel, isFalse);
+      expect(cancelledRes.pages.length, lessThan(syncRes.pages.length));
     });
   });
 }
