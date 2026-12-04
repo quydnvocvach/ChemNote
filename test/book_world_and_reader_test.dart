@@ -2118,7 +2118,7 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
           storage: LocalStorageService(baseDirectory: tempDir),
         );
         try {
-          await reloaded.loadNotebooks();
+          await reloaded.loadAll();
           expect(reloaded.bookFlipSoundStyle, BookFlipSoundStyle.style3);
 
           reloaded.setBookFlipSoundStyle(BookFlipSoundStyle.random);
@@ -2129,7 +2129,7 @@ Liên kết cộng hóa trị hình thành nhờ cặp electron chung.
             storage: LocalStorageService(baseDirectory: tempDir),
           );
           try {
-            await reloaded2.loadNotebooks();
+            await reloaded2.loadAll();
             expect(reloaded2.bookFlipSoundStyle, BookFlipSoundStyle.random);
           } finally {
             reloaded2.dispose();
