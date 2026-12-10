@@ -128,6 +128,7 @@ class SyncManager extends ChangeNotifier {
   AuthUser? get currentUser => _authService.currentUser;
   bool get isSignedIn => _authService.isSignedIn;
   bool get isDemoMode => _authService.isDemoMode;
+  bool get needsReauth => _authService.needsReauth;
   bool get autoSyncEnabled => _autoSyncEnabled;
   bool get isSyncing => _isSyncing;
   bool get isOnline => _isOnline;
@@ -213,6 +214,13 @@ class SyncManager extends ChangeNotifier {
         _isOnline = true;
         _isOnWifi = true;
       }
+    }
+
+    if (isSignedIn && !isDemoMode && _isOnline) {
+      // Chủ động làm mới access token khi khởi động để giữ refresh_token luôn hoạt động ổn định.
+      unawaited(
+        _authService.getValidAccessToken().catchError((_) => null),
+      );
     }
 
     // Đưa các sổ tay đang chờ tải lên vào hàng đợi.
@@ -420,6 +428,31 @@ class SyncManager extends ChangeNotifier {
     } catch (e) {
       _statusMessage = e.toString();
       _addLog('Đăng nhập Google thất bại: $e', isError: true);
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// Kết nối lại nhanh tài khoản Google hiện tại mà không làm mất Client ID hay cài đặt đồng bộ.
+  Future<AuthUser> reconnectGoogleAccount() async {
+    try {
+      _statusMessage = 'Đang kết nối lại tài khoản Google...';
+      notifyListeners();
+
+      final user = await _authService.reconnect();
+      _driveService.resetSessionCache();
+      _statusMessage = 'Đã kết nối lại: ${user.email}';
+      _addLog('Kết nối lại Google Drive thành công (${user.email}).');
+      _rescheduleForegroundTimer();
+      notifyListeners();
+
+      if (_isOnline || isDemoMode) {
+        unawaited(syncNow(isManualSync: true));
+      }
+      return user;
+    } catch (e) {
+      _statusMessage = e.toString();
+      _addLog('Kết nối lại Google thất bại: $e', isError: true);
       notifyListeners();
       rethrow;
     }
@@ -760,8 +793,9 @@ class SyncManager extends ChangeNotifier {
       var downloadedCount = 0;
       var conflictCopies = 0;
 
-      for (final local in localNotebooks) {
-        if (_pendingDeleteNotebookIds.contains(local.id)) continue;
+      for (final snapshotLocal in localNotebooks) {
+        if (_pendingDeleteNotebookIds.contains(snapshotLocal.id)) continue;
+        final local = _appState?.getNotebookById(snapshotLocal.id) ?? snapshotLocal;
         final remoteMeta = remoteByNotebookId.remove(local.id);
         final needsPdfBackfill = autoExportPdfOnSync &&
             local.drivePdfFileId == null &&
@@ -793,8 +827,10 @@ class SyncManager extends ChangeNotifier {
 
         final remoteNotebook =
             await _driveService.downloadNotebook(remoteMeta.driveFileId);
+        // Đọc lại bản cục bộ mới nhất sau khi tải từ Drive (tránh ghi đè trang PDF vừa nhập giữa lúc đồng bộ).
+        final freshLocal = _appState?.getNotebookById(local.id) ?? local;
         final resolution = resolveConflict(
-          local: local.copyWith(driveFileId: remoteMeta.driveFileId),
+          local: freshLocal.copyWith(driveFileId: remoteMeta.driveFileId),
           remote: remoteNotebook,
           lastSyncedAt: _lastSyncedAt,
         );
@@ -811,7 +847,7 @@ class SyncManager extends ChangeNotifier {
           );
           conflictCopies++;
           _addLog(
-            'Phát hiện xung đột ở "${local.title}" — đã tạo bản sao dự phòng.',
+            'Phát hiện xung đột ở "${freshLocal.title}" — đã tạo bản sao dự phòng.',
           );
         }
 
@@ -828,9 +864,18 @@ class SyncManager extends ChangeNotifier {
             remoteAssets,
             refreshBookSidecar: true,
           );
+          // Nếu sổ cục bộ vừa được thêm trang / chỉnh sửa mới hơn trong lúc tải tài nguyên, tuyệt đối không ghi đè!
+          final liveAfterHydrate = _appState?.getNotebookById(freshLocal.id);
+          if (liveAfterHydrate != null &&
+              (liveAfterHydrate.updatedAt.isAfter(hydrated.updatedAt) ||
+                  liveAfterHydrate.pages.length > freshLocal.pages.length)) {
+            _pendingUploadIds.add(liveAfterHydrate.id);
+            _pendingSnapshots[liveAfterHydrate.id] = liveAfterHydrate;
+            continue;
+          }
           await _appState?.upsertNotebookFromSync(hydrated);
-          _pendingUploadIds.remove(local.id);
-          _pendingSnapshots.remove(local.id);
+          _pendingUploadIds.remove(freshLocal.id);
+          _pendingSnapshots.remove(freshLocal.id);
           downloadedCount++;
         } else {
           // Nếu bản cục bộ chưa có PDF trên Drive và được phép xuất PDF, tải bù một lần.
@@ -843,14 +888,15 @@ class SyncManager extends ChangeNotifier {
             uploadedCount++;
           } else {
             await _appState?.updateNotebookSyncStatus(
-              local.id,
+              freshLocal.id,
               SyncStatus.synced,
               driveFileId: remoteMeta.driveFileId,
               drivePdfFileId:
-                  resolution.resolvedNotebook.drivePdfFileId ?? local.drivePdfFileId,
+                  resolution.resolvedNotebook.drivePdfFileId ??
+                      freshLocal.drivePdfFileId,
             );
-            _pendingUploadIds.remove(local.id);
-            _pendingSnapshots.remove(local.id);
+            _pendingUploadIds.remove(freshLocal.id);
+            _pendingSnapshots.remove(freshLocal.id);
           }
         }
       }
@@ -870,6 +916,14 @@ class SyncManager extends ChangeNotifier {
           remoteNotebook,
           remoteAssets,
         );
+        final existingLive = _appState?.getNotebookById(hydrated.id);
+        if (existingLive != null &&
+            (existingLive.updatedAt.isAfter(hydrated.updatedAt) ||
+                existingLive.pages.length > hydrated.pages.length)) {
+          _pendingUploadIds.add(existingLive.id);
+          _pendingSnapshots[existingLive.id] = existingLive;
+          continue;
+        }
         await _appState?.upsertNotebookFromSync(hydrated);
         downloadedCount++;
       }
@@ -960,8 +1014,9 @@ class SyncManager extends ChangeNotifier {
       final driveFileId = await _driveService.uploadNotebook(notebookWithPdfId);
 
       final live = _appState?.getNotebookById(notebook.id);
-      final bool editedDuringUpload =
-          live != null && live.updatedAt.isAfter(notebook.updatedAt);
+      final bool editedDuringUpload = live != null &&
+          (live.updatedAt.isAfter(notebook.updatedAt) ||
+              live.pages.length != notebook.pages.length);
       if (editedDuringUpload) {
         await _appState?.updateNotebookSyncStatus(
           notebook.id,

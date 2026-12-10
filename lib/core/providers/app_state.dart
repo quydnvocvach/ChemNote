@@ -1123,6 +1123,7 @@ class AppState extends ChangeNotifier {
 
     await _storage.saveFolders(_folders);
     for (final nb in affectedNotebooks) {
+      _cancelPendingSave(nb.id);
       await _storage.saveNotebook(nb);
     }
     _bumpLibraryRevision();
@@ -1389,10 +1390,51 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  void _cancelPendingSave(String notebookId) {
+    _pendingSaveTimers.remove(notebookId)?.cancel();
+    _pendingSaveNotebooks.remove(notebookId);
+    _pendingSaveTriggerSync.remove(notebookId);
+  }
+
+  /// Nối danh sách trang mới vào cuối sổ tay một cách nguyên tử, hủy mọi bộ hẹn giờ lưu cũ
+  /// để ngăn bản ghi cũ (viewport/stroke) ghi đè làm mất các trang PDF vừa nhập.
+  Future<Notebook?> appendPages(
+    String notebookId,
+    List<NotePage> newPages,
+  ) async {
+    _cancelPendingSave(notebookId);
+    final live = getNotebookById(notebookId);
+    if (live == null || newPages.isEmpty) return live;
+
+    final now = DateTime.now();
+    final combinedRaw = <NotePage>[...live.pages, ...newPages];
+    final combinedPages = <NotePage>[
+      for (int i = 0; i < combinedRaw.length; i++)
+        combinedRaw[i].copyWith(index: i),
+    ];
+
+    final updated = live.copyWith(
+      pages: combinedPages,
+      updatedAt: now,
+      syncStatus: live.syncStatus == SyncStatus.localOnly
+          ? SyncStatus.localOnly
+          : SyncStatus.pendingUpload,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    await _storage.saveNotebook(updated);
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
+    return updated;
+  }
+
   Future<void> updateNotebook(
     Notebook notebook, {
     bool markPendingSync = true,
   }) async {
+    _cancelPendingSave(notebook.id);
     final updated = notebook.copyWith(
       updatedAt: DateTime.now(),
       syncStatus: markPendingSync && notebook.syncStatus != SyncStatus.localOnly
@@ -1434,14 +1476,20 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     if (deferredSave) {
+      final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
       _scheduleDebouncedNotebookSave(
         updated,
         delay: const Duration(milliseconds: 1200),
-        triggerSync: false,
+        triggerSync: hadEditSync,
       );
       return;
     }
+    final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
+    _cancelPendingSave(notebookId);
     await _storage.saveNotebook(updated);
+    if (hadEditSync) {
+      onNotebookChangedForSync?.call(updated);
+    }
   }
 
   /// Lưu lại đúng vị trí trang & cuộn/zoom cuối cùng của sổ tay (chỉ lưu cục bộ,
@@ -1490,12 +1538,19 @@ class AppState extends ChangeNotifier {
     if (flushImmediately) {
       if (!_pendingSaveTimers.containsKey(notebookId)) {
         await _storage.saveNotebook(updated);
+      } else {
+        final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
+        _cancelPendingSave(notebookId);
+        await _storage.saveNotebook(updated);
+        if (hadEditSync) {
+          onNotebookChangedForSync?.call(updated);
+        }
       }
       return;
     }
     final bool hasEditSync = _pendingSaveTriggerSync.contains(notebookId);
     _scheduleDebouncedNotebookSave(
-      _pendingSaveNotebooks[notebookId] ?? updated,
+      updated,
       delay: const Duration(milliseconds: 900),
       triggerSync: hasEditSync,
     );
@@ -1673,6 +1728,7 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
+      _cancelPendingSave(nb.id);
       await _storage.saveNotebook(nb);
     }
     _bumpLibraryRevision();
@@ -1713,6 +1769,7 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
+      _cancelPendingSave(nb.id);
       await _storage.saveNotebook(nb);
     }
     _bumpLibraryRevision();
@@ -1746,6 +1803,7 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
+      _cancelPendingSave(nb.id);
       await _storage.saveNotebook(nb);
     }
     _bumpLibraryRevision();
@@ -1776,6 +1834,7 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
+      _cancelPendingSave(nb.id);
       await _storage.saveNotebook(nb);
     }
     _bumpLibraryRevision();
@@ -1818,6 +1877,8 @@ class AppState extends ChangeNotifier {
       lastScrollOffsetY:
           existing?.lastScrollOffsetY ?? remoteNotebook.lastScrollOffsetY,
       lastZoomScale: existing?.lastZoomScale ?? remoteNotebook.lastZoomScale,
+      bookTotalPages:
+          existing?.bookTotalPages ?? remoteNotebook.bookTotalPages,
     );
     final exists = existing != null;
     if (exists) {
@@ -1990,9 +2051,29 @@ class AppState extends ChangeNotifier {
         final pending = _pendingSaveNotebooks.remove(notebook.id);
         final shouldSync = _pendingSaveTriggerSync.remove(notebook.id);
         if (pending != null) {
-          unawaited(_storage.saveNotebook(pending));
+          final live = getNotebookById(pending.id);
+          if (live == null) return;
+          final Notebook toPersist;
+          if (!shouldSync) {
+            // Lưu viewport-only: chỉ ghép các trường vị trí trang/cuộn/zoom vào sổ live mới nhất,
+            // tuyệt đối không ghi đè danh sách trang bằng snapshot cũ.
+            toPersist = live.copyWith(
+              lastPageIndex: pending.lastPageIndex,
+              lastScrollOffsetX: pending.lastScrollOffsetX,
+              lastScrollOffsetY: pending.lastScrollOffsetY,
+              lastZoomScale: pending.lastZoomScale,
+              bookTotalPages: pending.bookTotalPages ?? live.bookTotalPages,
+              lastOpenedAt: pending.lastOpenedAt ?? live.lastOpenedAt,
+            );
+          } else {
+            toPersist = live.updatedAt.isAfter(pending.updatedAt) ||
+                    live.pages.length > pending.pages.length
+                ? live
+                : pending;
+          }
+          unawaited(_storage.saveNotebook(toPersist));
           if (shouldSync) {
-            onNotebookChangedForSync?.call(pending);
+            onNotebookChangedForSync?.call(toPersist);
           }
         }
       },
@@ -2008,6 +2089,7 @@ class AppState extends ChangeNotifier {
       _pendingSaveTimers.clear();
       if (_pendingSaveNotebooks.isEmpty) {
         _pendingSaveTriggerSync.clear();
+        await _storage.flushNotebookWrites();
         await _storage.flushSidecarWrites();
         return;
       }
@@ -2016,16 +2098,34 @@ class AppState extends ChangeNotifier {
       final syncIds = Set<String>.from(_pendingSaveTriggerSync);
       _pendingSaveTriggerSync.clear();
       for (final nb in batch) {
-        await _storage.saveNotebook(nb);
-        if (syncIds.contains(nb.id)) {
-          onNotebookChangedForSync?.call(nb);
+        final live = getNotebookById(nb.id);
+        if (live == null) continue;
+        final isSyncEdit = syncIds.contains(nb.id);
+        final toPersist = isSyncEdit
+            ? (live.updatedAt.isAfter(nb.updatedAt) ||
+                    live.pages.length > nb.pages.length
+                ? live
+                : nb)
+            : live.copyWith(
+                lastPageIndex: nb.lastPageIndex,
+                lastScrollOffsetX: nb.lastScrollOffsetX,
+                lastScrollOffsetY: nb.lastScrollOffsetY,
+                lastZoomScale: nb.lastZoomScale,
+                bookTotalPages: nb.bookTotalPages ?? live.bookTotalPages,
+                lastOpenedAt: nb.lastOpenedAt ?? live.lastOpenedAt,
+              );
+        await _storage.saveNotebook(toPersist);
+        if (isSyncEdit) {
+          onNotebookChangedForSync?.call(toPersist);
         }
       }
+      await _storage.flushNotebookWrites();
       await _storage.flushSidecarWrites();
       return;
     }
 
     if (_pendingSaveTriggerSync.isEmpty || _pendingSaveNotebooks.isEmpty) {
+      await _storage.flushNotebookWrites();
       await _storage.flushSidecarWrites();
       return;
     }
@@ -2036,13 +2136,22 @@ class AppState extends ChangeNotifier {
       _pendingSaveTriggerSync.remove(id);
       final pending = _pendingSaveNotebooks.remove(id);
       if (pending != null) {
-        batch.add(pending);
+        final live = getNotebookById(id);
+        if (live != null) {
+          batch.add(
+            live.updatedAt.isAfter(pending.updatedAt) ||
+                    live.pages.length > pending.pages.length
+                ? live
+                : pending,
+          );
+        }
       }
     }
     for (final nb in batch) {
       await _storage.saveNotebook(nb);
       onNotebookChangedForSync?.call(nb);
     }
+    await _storage.flushNotebookWrites();
     await _storage.flushSidecarWrites();
   }
 

@@ -99,6 +99,11 @@ class ChemicalElement {
     required this.oxidationStates,
     required this.phaseAtStp,
   });
+
+  /// Danh sách thế khử chuẩn E° (25°C, 298 K, so với điện cực hiđro chuẩn SHE)
+  /// của các cặp oxi hóa - khử phổ biến thuộc nguyên tố này.
+  List<String> get standardReductionPotentials =>
+      kStandardReductionPotentialsByZ[atomicNumber] ?? const <String>[];
 }
 
 /// Dữ liệu chuẩn xác đầy đủ 118 nguyên tố hóa học theo IUPAC.
@@ -237,3 +242,113 @@ ChemicalElement? findElementBySymbol(String symbol) => _elementsBySymbol[symbol]
 /// Tra cứu nguyên tố theo số hiệu nguyên tử Z (1..118).
 ChemicalElement? findElementByNumber(int atomicNumber) =>
     _elementsByNumber[atomicNumber];
+
+/// Bảng thế khử chuẩn E° (25°C / 298 K, so với SHE, đơn vị V) theo IUPAC / CRC
+/// cho các cặp oxi hóa - khử phổ biến, lập chỉ mục theo số hiệu nguyên tử Z.
+const Map<int, List<String>> kStandardReductionPotentialsByZ = <int, List<String>>{
+  1: <String>['2H⁺/H₂: 0.00 V', '2H₂O/H₂ (OH⁻): -0.83 V'],
+  3: <String>['Li⁺/Li: -3.04 V'],
+  4: <String>['Be²⁺/Be: -1.85 V'],
+  6: <String>['CO₂/H₂C₂O₄: -0.49 V', 'CO₂/CO: -0.11 V'],
+  7: <String>[
+    'NO₃⁻/NO (H⁺): +0.96 V',
+    'NO₃⁻/NO₂ (H⁺): +0.80 V',
+    'N₂/NH₄⁺: +0.27 V',
+  ],
+  8: <String>[
+    'O₂/H₂O (H⁺): +1.23 V',
+    'O₂/OH⁻ (OH⁻): +0.40 V',
+    'H₂O₂/H₂O: +1.78 V',
+    'O₃/O₂: +2.07 V',
+  ],
+  9: <String>['F₂/2F⁻: +2.87 V'],
+  11: <String>['Na⁺/Na: -2.71 V'],
+  12: <String>['Mg²⁺/Mg: -2.37 V'],
+  13: <String>['Al³⁺/Al: -1.66 V'],
+  14: <String>['SiO₂/Si: -0.91 V'],
+  15: <String>['H₃PO₄/H₃PO₃: -0.28 V', 'P/PH₃: -0.06 V'],
+  16: <String>[
+    'S/H₂S: +0.14 V',
+    'S/S²⁻: -0.48 V',
+    'SO₄²⁻/SO₂ (H⁺): +0.17 V',
+    'S₂O₈²⁻/SO₄²⁻: +2.01 V',
+  ],
+  17: <String>[
+    'Cl₂/2Cl⁻: +1.36 V',
+    'ClO⁻/Cl⁻ (OH⁻): +0.89 V',
+    'ClO₃⁻/Cl⁻ (H⁺): +1.45 V',
+  ],
+  19: <String>['K⁺/K: -2.93 V'],
+  20: <String>['Ca²⁺/Ca: -2.87 V'],
+  22: <String>['Ti²⁺/Ti: -1.63 V', 'TiO²⁺/Ti³⁺: +0.10 V'],
+  23: <String>[
+    'V²⁺/V: -1.18 V',
+    'V³⁺/V²⁺: -0.26 V',
+    'VO₂⁺/VO²⁺: +1.00 V',
+  ],
+  24: <String>[
+    'Cr³⁺/Cr: -0.74 V',
+    'Cr²⁺/Cr: -0.91 V',
+    'Cr³⁺/Cr²⁺: -0.41 V',
+    'Cr₂O₇²⁻/Cr³⁺ (H⁺): +1.33 V',
+  ],
+  25: <String>[
+    'Mn²⁺/Mn: -1.18 V',
+    'MnO₂/Mn²⁺ (H⁺): +1.23 V',
+    'MnO₄⁻/Mn²⁺ (H⁺): +1.51 V',
+    'MnO₄⁻/MnO₂ (OH⁻): +0.59 V',
+  ],
+  26: <String>[
+    'Fe²⁺/Fe: -0.44 V',
+    'Fe³⁺/Fe: -0.04 V',
+    'Fe³⁺/Fe²⁺: +0.77 V',
+  ],
+  27: <String>['Co²⁺/Co: -0.28 V', 'Co³⁺/Co²⁺: +1.92 V'],
+  28: <String>['Ni²⁺/Ni: -0.26 V'],
+  29: <String>[
+    'Cu²⁺/Cu: +0.34 V',
+    'Cu⁺/Cu: +0.52 V',
+    'Cu²⁺/Cu⁺: +0.15 V',
+  ],
+  30: <String>['Zn²⁺/Zn: -0.76 V'],
+  31: <String>['Ga³⁺/Ga: -0.53 V'],
+  33: <String>['H₃AsO₄/H₃AsO₃: +0.56 V'],
+  34: <String>['Se/H₂Se: -0.40 V'],
+  35: <String>['Br₂/2Br⁻: +1.07 V', 'BrO₃⁻/Br₂: +1.52 V'],
+  37: <String>['Rb⁺/Rb: -2.98 V'],
+  38: <String>['Sr²⁺/Sr: -2.89 V'],
+  47: <String>[
+    'Ag⁺/Ag: +0.80 V',
+    'AgCl/Ag: +0.22 V',
+    'AgBr/Ag: +0.07 V',
+    'AgI/Ag: -0.15 V',
+  ],
+  48: <String>['Cd²⁺/Cd: -0.40 V'],
+  49: <String>['In³⁺/In: -0.34 V'],
+  50: <String>['Sn²⁺/Sn: -0.14 V', 'Sn⁴⁺/Sn²⁺: +0.15 V'],
+  51: <String>['Sb₂O₃/Sb: +0.15 V'],
+  53: <String>[
+    'I₂/2I⁻: +0.54 V',
+    'I₃⁻/3I⁻: +0.54 V',
+    'IO₃⁻/I₂: +1.20 V',
+  ],
+  55: <String>['Cs⁺/Cs: -3.03 V'],
+  56: <String>['Ba²⁺/Ba: -2.91 V'],
+  58: <String>['Ce⁴⁺/Ce³⁺: +1.72 V'],
+  78: <String>['Pt²⁺/Pt: +1.18 V'],
+  79: <String>['Au³⁺/Au: +1.50 V', 'Au⁺/Au: +1.69 V'],
+  80: <String>[
+    'Hg₂²⁺/2Hg: +0.80 V',
+    'Hg²⁺/Hg: +0.85 V',
+    '2Hg²⁺/Hg₂²⁺: +0.92 V',
+    'Hg₂Cl₂/Hg: +0.27 V',
+  ],
+  81: <String>['Tl⁺/Tl: -0.34 V', 'Tl³⁺/Tl⁺: +1.25 V'],
+  82: <String>[
+    'Pb²⁺/Pb: -0.13 V',
+    'PbO₂/Pb²⁺ (H⁺): +1.46 V',
+    'PbSO₄/Pb: -0.36 V',
+  ],
+  83: <String>['Bi³⁺/Bi: +0.31 V'],
+  92: <String>['UO₂²⁺/U⁴⁺: +0.33 V', 'U³⁺/U: -1.80 V'],
+};

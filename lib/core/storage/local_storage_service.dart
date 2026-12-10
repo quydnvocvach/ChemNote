@@ -62,6 +62,31 @@ class LocalStorageService {
         eagerError: false,
       );
     }
+    await flushNotebookWrites();
+  }
+
+  Future<void> _enqueueNotebookWrite(
+    String notebookId,
+    Future<void> Function() task,
+  ) {
+    final prev = _notebookWriteChains[notebookId] ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev.catchError((_) {}).then((_) => task()).whenComplete(() {
+      if (identical(_notebookWriteChains[notebookId], next)) {
+        _notebookWriteChains.remove(notebookId);
+      }
+    });
+    _notebookWriteChains[notebookId] = next;
+    return next;
+  }
+
+  Future<void> flushNotebookWrites() async {
+    while (_notebookWriteChains.isNotEmpty) {
+      await Future.wait(
+        _notebookWriteChains.values.toList(),
+        eagerError: false,
+      );
+    }
   }
 
   Future<void> _atomicWriteString(
@@ -468,22 +493,13 @@ class LocalStorageService {
 
   Future<void> saveNotebook(Notebook notebook) {
     _latestPendingNotebookWrites[notebook.id] = notebook;
-    final prev = _notebookWriteChains[notebook.id] ?? Future<void>.value();
-    final Future<void> next = prev.catchError((_) {}).then((_) async {
+    return _enqueueNotebookWrite(notebook.id, () async {
       final latest = _latestPendingNotebookWrites.remove(notebook.id);
       if (latest == null) return;
       final file = await _getNotebookFile(latest.id);
       final encoded = await compute(_serializeNotebookToJson, latest);
-      await _atomicWriteString(file, encoded, flush: false);
+      await _atomicWriteString(file, encoded, flush: true);
     });
-    late final Future<void> tracked;
-    tracked = next.whenComplete(() {
-      if (identical(_notebookWriteChains[notebook.id], tracked)) {
-        _notebookWriteChains.remove(notebook.id);
-      }
-    });
-    _notebookWriteChains[notebook.id] = tracked;
-    return tracked;
   }
 
   Future<void> saveNotebooks(List<Notebook> notebooks) async {
@@ -492,18 +508,15 @@ class LocalStorageService {
     }
   }
 
-  Future<void> deleteNotebookFile(String notebookId) async {
+  Future<void> deleteNotebookFile(String notebookId) {
     _latestPendingNotebookWrites.remove(notebookId);
-    final inflight = _notebookWriteChains[notebookId];
-    if (inflight != null) {
-      try {
-        await inflight;
-      } catch (_) {}
-    }
-    final file = await _getNotebookFile(notebookId);
-    if (await file.exists()) {
-      await file.delete();
-    }
+    return _enqueueNotebookWrite(notebookId, () async {
+      _latestPendingNotebookWrites.remove(notebookId);
+      final file = await _getNotebookFile(notebookId);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    });
   }
 
   /// Lưu tệp ảnh hoặc PDF được nhập vào thư mục ứng dụng để dùng offline ổn định.

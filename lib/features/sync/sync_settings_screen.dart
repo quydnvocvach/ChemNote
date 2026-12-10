@@ -157,6 +157,32 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
     }
   }
 
+  Future<void> _handleReconnectGoogle() async {
+    final syncManager = context.read<SyncManager>();
+    try {
+      await syncManager.reconnectGoogleAccount();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã kết nối lại Google Drive và bắt đầu đồng bộ!'),
+        ),
+      );
+    } on GoogleAuthException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
+      if (e.needsClientId) {
+        await _showClientIdDialog();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể kết nối lại: $e')),
+      );
+    }
+  }
+
   Future<void> _handleDemoSignIn() async {
     final syncManager = context.read<SyncManager>();
     await syncManager.signInDemoMode();
@@ -271,6 +297,68 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                           'Lần đồng bộ gần nhất: ${dateFmt.format(syncManager.lastSyncedAt!)}',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                      if (syncManager.isSignedIn &&
+                          !syncManager.isDemoMode &&
+                          (syncManager.needsReauth ||
+                              syncManager.statusMessage
+                                  .toLowerCase()
+                                  .contains('hết hạn'))) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: colorScheme.errorContainer.withAlpha(115),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: colorScheme.error.withAlpha(110),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.lock_clock_outlined,
+                                    size: 18,
+                                    color: colorScheme.error,
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Phiên Google Drive cần kết nối lại',
+                                      style: theme.textTheme.titleSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        color: colorScheme.onErrorContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.icon(
+                                  onPressed: syncManager.isSyncing
+                                      ? null
+                                      : _handleReconnectGoogle,
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('Kết nối lại Google'),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                'Mẹo giữ đăng nhập vĩnh viễn: Google tự động hết hạn token sau 7 ngày nếu OAuth App đang ở chế độ "Testing". Hãy vào Google Cloud Console → OAuth consent screen → bấm "Publish App" (Production) để duy trì kết nối lâu dài.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  fontSize: 11.5,
+                                  height: 1.35,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ],

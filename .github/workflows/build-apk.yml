@@ -176,17 +176,22 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.11.1 with APK
+      - name: Publish Release v3.12.0 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.11.1
-          name: ChemNote Pro v3.11.1 (Sửa lỗi R8 lọc mất 3 tệp âm thanh lật giấy thật trong APK Release)
+          tag_name: v3.12.0
+          name: ChemNote Pro v3.12.0 (Chống mất trang PDF khi nhập, giữ mẫu giấy gốc, Bảng tuần hoàn 18 cột + Thế khử chuẩn E° & OAuth tự phục hồi 401)
           body: |
-            ### ChemNote Pro v3.11.1
-            - **Khắc phục triệt để lỗi 3 kiểu âm thanh lật trang bị giống bản cũ trên bản APK Release:**
-              - Chuyển tham chiếu 3 tệp âm thanh lật giấy thật (`page_flip_style_1.wav`, `page_flip_style_2.wav`, `page_flip_style_3.wav`) trong `MainActivity.kt` từ `resources.getIdentifier(...)` sang hằng biên dịch tĩnh **`R.raw.page_flip_style_1/2/3`** kèm `res/raw/keep.xml` (`tools:keep`) để R8 `shrinkResources` tuyệt đối không cắt bỏ tài nguyên âm thanh khi đóng gói bản Release.
-              - Tự động dọn bộ nhớ đệm âm thanh tổng hợp cũ trong `cacheDir/chemnote_sfx/` khi khởi động để cả 3 kiểu âm (`Âm 1`, `Âm 2`, `Âm 3`, `Ngẫu nhiên`) phát đúng 100% âm thanh lật giấy thật khác biệt rõ rệt.
-              - Bổ sung bước kiểm tra tự động trong CI xác minh đủ cả 3 tệp WAV thật nguyên vẹn dung lượng bên trong tệp APK trước khi phát hành.
+            ### ChemNote Pro v3.12.0
+            - **Khắc phục triệt để lỗi trang PDF nhập vào sổ bị biến mất:**
+              - Xếp hàng ghi đĩa tuần tự theo từng sổ tay (`_enqueueNotebookWrite`), hủy mọi timer lưu trễ cũ trước khi ghi trực tiếp, bổ sung thao tác nguyên tử `AppState.appendPages` và bảo vệ `SyncManager` không bao giờ ghi đè trang PDF mới nhập bằng snapshot cũ.
+            - **Giữ nguyên mẫu giấy & màu giấy gốc của sổ khi thêm trang sau PDF:**
+              - Kéo thêm trang mới hoặc bấm `+` sau một trang PDF nay tự động dùng lại `defaultTemplate`, `defaultPaperColor` và hướng giấy gốc của sổ tay thay vì tạo trang trắng trơn.
+            - **Nâng cấp Trung tâm Hóa học & Bảng tuần hoàn cho MatePad 11.5"S:**
+              - Mở rộng toàn chiều ngang màn hình, đẩy 5 tab công cụ sang thanh dọc bên **phải**, thu gọn sẵn mục **Ký hiệu nhanh** theo mặc định.
+              - Hiển thị **trọn vẹn 18 cột Bảng tuần hoàn** cùng lúc, tách bảng thông tin nguyên tố sang khung riêng **không che bảng tuần hoàn**, và bổ sung **Thế khử chuẩn `E°` (25°C, SHE)** cho 46 nguyên tố oxi hóa–khử phổ biến.
+            - **Nâng cao độ bền phiên Google Drive OAuth & Tự phục hồi HTTP 401:**
+              - Tự thử lại 1 lần khi mất mạng tạm thời/5xx mà không báo giả hết hạn phiên, lưu `refresh_token` mới khi Google xoay vòng, tự động làm mới token & gửi lại yêu cầu khi gặp HTTP `401`, bổ sung nút 1 chạm **"Kết nối lại Google"** kèm hướng dẫn Publish App (Production) tránh giới hạn 7 ngày.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

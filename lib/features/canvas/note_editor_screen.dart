@@ -4196,6 +4196,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     return confirmed == true;
   }
 
+  bool _isPdfBackedPage(NotePage page) =>
+      page.pdfBackgroundPath != null && page.pdfBackgroundPath!.isNotEmpty;
+
   Future<void> _handleInsertAction(
     InsertMenuAction action,
     Notebook notebook,
@@ -4205,11 +4208,18 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     switch (action) {
       case InsertMenuAction.newPage:
         _pushNotebookPagesUndo(notebook);
+        final bool fromPdf = _isPdfBackedPage(currentPage);
         await context.read<AppState>().addPage(
               notebook.id,
-              templateType: currentPage.templateType,
-              paperColor: currentPage.paperColor,
-              isLandscape: currentPage.isLandscape,
+              templateType: fromPdf
+                  ? notebook.defaultTemplate
+                  : currentPage.templateType,
+              paperColor: fromPdf
+                  ? notebook.defaultPaperColor
+                  : currentPage.paperColor,
+              isLandscape: fromPdf
+                  ? notebook.defaultOrientationLandscape
+                  : currentPage.isLandscape,
               isInfiniteWhiteboard: false,
               insertAfterIndex: currentIdx,
             );
@@ -4225,10 +4235,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         break;
       case InsertMenuAction.newWhiteboard:
         _pushNotebookPagesUndo(notebook);
+        final bool fromPdfWb = _isPdfBackedPage(currentPage);
         await context.read<AppState>().addPage(
               notebook.id,
               templateType: PaperTemplateType.dotted,
-              paperColor: currentPage.paperColor,
+              paperColor: fromPdfWb
+                  ? notebook.defaultPaperColor
+                  : currentPage.paperColor,
               isInfiniteWhiteboard: true,
               insertAfterIndex: currentIdx,
             );
@@ -4533,6 +4546,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     required Future<PdfImportResult?> Function(PdfImportProgressCallback onProgress)
         task,
   }) async {
+    final appState = context.read<AppState>();
+    // Flush any pending deferred saves & viewport timers BEFORE picking/rendering
+    // so no stale timer can fire later and overwrite the freshly imported pages.
+    _saveCurrentViewportState(flushImmediately: true);
+    await appState.flushPendingSaves();
+    if (!mounted) return;
+
     final progressBar = PdfImportBottomProgressOverlay();
     try {
       final result = await task((current, total, stage) {
@@ -4543,26 +4563,29 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       progressBar.hide();
       if (result == null || !mounted) return;
 
-      final appState = context.read<AppState>();
       final liveNb = appState.getNotebookById(notebook.id) ?? notebook;
       _pushNotebookPagesUndo(liveNb);
-      final firstNewIndex = liveNb.pages.length;
-      await appState.updateNotebook(
-        liveNb.copyWith(
-          pages: [...liveNb.pages, ...result.pages],
-          updatedAt: DateTime.now(),
+      final int firstNewIndex = liveNb.pages.length;
+      final Notebook? updatedNb = await appState.appendPages(
+        notebook.id,
+        result.pages,
+      );
+      if (!mounted) return;
+      final Notebook targetNb =
+          updatedNb ?? appState.getNotebookById(notebook.id) ?? liveNb;
+      final int safeJumpIdx = targetNb.pages.isEmpty
+          ? 0
+          : firstNewIndex.clamp(0, targetNb.pages.length - 1).toInt();
+      _prewarmActiveDrawingPage(targetNb, safeJumpIdx);
+      _prefetchNearbyPdfPages(targetNb);
+      _jumpToPage(safeJumpIdx);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã nhập ${result.pages.length} trang từ "${result.sourceFileName}"',
+          ),
         ),
       );
-      if (mounted) {
-        _jumpToPage(firstNewIndex);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Đã nhập ${result.pages.length} trang từ "${result.sourceFileName}"',
-            ),
-          ),
-        );
-      }
     } catch (e) {
       progressBar.hide();
       if (mounted) {
@@ -5230,16 +5253,24 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_isAddingPullPage) return;
     _isAddingPullPage = true;
     try {
-      final int newIdx = notebook.pages.length;
-      _pushNotebookPagesUndo(notebook);
+      final liveNb = _getNotebook(context, listen: false) ?? notebook;
+      final NotePage refLastPage =
+          liveNb.pages.isNotEmpty ? liveNb.pages.last : lastPage;
+      final bool fromPdf = _isPdfBackedPage(refLastPage);
+      final int newIdx = liveNb.pages.length;
+      _pushNotebookPagesUndo(liveNb);
       _pullOverscroll = 0.0;
       _syncCurrentPageIndex(newIdx);
       _renderedWindowCenterNotifier.value = newIdx;
       await context.read<AppState>().addPage(
-            notebook.id,
-            templateType: lastPage.templateType,
-            paperColor: lastPage.paperColor,
-            isLandscape: lastPage.isLandscape,
+            liveNb.id,
+            templateType:
+                fromPdf ? liveNb.defaultTemplate : refLastPage.templateType,
+            paperColor:
+                fromPdf ? liveNb.defaultPaperColor : refLastPage.paperColor,
+            isLandscape: fromPdf
+                ? liveNb.defaultOrientationLandscape
+                : refLastPage.isLandscape,
             deferSave: true,
           );
       if (mounted) {
@@ -6312,11 +6343,18 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 Navigator.pop(ctx);
                                 _pushNotebookPagesUndo(liveNotebook);
                                 final last = liveNotebook.pages.last;
+                                final bool fromPdf = _isPdfBackedPage(last);
                                 await appState.addPage(
                                   liveNotebook.id,
-                                  templateType: last.templateType,
-                                  paperColor: last.paperColor,
-                                  isLandscape: last.isLandscape,
+                                  templateType: fromPdf
+                                      ? liveNotebook.defaultTemplate
+                                      : last.templateType,
+                                  paperColor: fromPdf
+                                      ? liveNotebook.defaultPaperColor
+                                      : last.paperColor,
+                                  isLandscape: fromPdf
+                                      ? liveNotebook.defaultOrientationLandscape
+                                      : last.isLandscape,
                                 );
                                 if (mounted) {
                                   _jumpToPage(liveNotebook.pages.length);

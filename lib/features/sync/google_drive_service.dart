@@ -141,11 +141,20 @@ class GoogleDriveService {
 
   Future<Map<String, String>> _authHeaders({
     Map<String, String>? extra,
+    bool forceRefresh = false,
   }) async {
-    final token = await _authService.getValidAccessToken();
+    final String? token;
+    try {
+      token = forceRefresh
+          ? await _authService.forceRefreshAccessToken()
+          : await _authService.getValidAccessToken();
+    } on GoogleAuthException catch (e) {
+      throw GoogleDriveException(e.message);
+    }
     if (token == null || token.isEmpty) {
-      throw const GoogleDriveException(
-        'Phiên đăng nhập Google đã hết hạn. Vui lòng đăng nhập lại.',
+      throw GoogleDriveException(
+        _authService.lastAuthError ??
+            'Phiên đăng nhập Google đã hết hạn. Vui lòng kết nối lại.',
         statusCode: 401,
       );
     }
@@ -153,6 +162,23 @@ class GoogleDriveService {
       'Authorization': 'Bearer $token',
       if (extra != null) ...extra,
     };
+  }
+
+  /// Gửi yêu cầu HTTP đã ủy quyền; tự động gọi `forceRefreshAccessToken()` và thử lại đúng 1 lần khi nhận HTTP 401.
+  Future<http.Response> _sendWithAuthRetry(
+    Future<http.Response> Function(Map<String, String> headers) requestFn, {
+    Map<String, String>? extraHeaders,
+  }) async {
+    final headers = await _authHeaders(extra: extraHeaders);
+    var response = await requestFn(headers);
+    if (response.statusCode == 401 && !_authService.isDemoMode) {
+      final refreshedHeaders = await _authHeaders(
+        extra: extraHeaders,
+        forceRefresh: true,
+      );
+      response = await requestFn(refreshedHeaders);
+    }
+    return response;
   }
 
   /// Tìm hoặc tạo thư mục gốc `ChemNote_Backups` trên Google Drive.
@@ -227,7 +253,6 @@ class GoogleDriveService {
     }
 
     final assetsFolderId = await ensureAssetsFolder();
-    final headers = await _authHeaders();
     final suffix = notebookAssetFolderSuffix(notebookId);
     String? pageToken;
 
@@ -242,7 +267,9 @@ class GoogleDriveService {
           if (pageToken != null) 'pageToken': pageToken,
         },
       );
-      final response = await _httpClient.get(uri, headers: headers);
+      final response = await _sendWithAuthRetry(
+        (headers) => _httpClient.get(uri, headers: headers),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw GoogleDriveException(
           'Không thể tìm thư mục Assets của ghi chú trên Drive (${response.statusCode}).',
@@ -303,7 +330,6 @@ class GoogleDriveService {
     }
 
     final targetFolderId = parentFolderId ?? await ensureAssetsFolder();
-    final headers = await _authHeaders();
     final result = <String, String>{};
     String? pageToken;
 
@@ -318,7 +344,9 @@ class GoogleDriveService {
           if (pageToken != null) 'pageToken': pageToken,
         },
       );
-      final response = await _httpClient.get(uri, headers: headers);
+      final response = await _sendWithAuthRetry(
+        (headers) => _httpClient.get(uri, headers: headers),
+      );
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw GoogleDriveException(
           'Không thể liệt kê thư mục Assets trên Drive (${response.statusCode}).',
@@ -435,7 +463,9 @@ class GoogleDriveService {
     final uri = Uri.parse('$_driveFilesBase/$driveFileId').replace(
       queryParameters: const <String, String>{'alt': 'media'},
     );
-    final response = await _httpClient.get(uri, headers: await _authHeaders());
+    final response = await _sendWithAuthRetry(
+      (headers) => _httpClient.get(uri, headers: headers),
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw GoogleDriveException(
         'Không thể tải tệp tài nguyên từ Drive (${response.statusCode}).',
@@ -460,7 +490,6 @@ class GoogleDriveService {
     required String name,
     String? parentId,
   }) async {
-    final headers = await _authHeaders();
     final parentClause = parentId != null ? " and '$parentId' in parents" : '';
     final query =
         "name = '$name' and mimeType = '$_folderMimeType' and trashed = false$parentClause";
@@ -473,7 +502,9 @@ class GoogleDriveService {
       },
     );
 
-    final searchRes = await _httpClient.get(searchUri, headers: headers);
+    final searchRes = await _sendWithAuthRetry(
+      (headers) => _httpClient.get(searchUri, headers: headers),
+    );
     if (searchRes.statusCode < 200 || searchRes.statusCode >= 300) {
       throw GoogleDriveException(
         'Không thể tìm thư mục "$name" trên Drive (${searchRes.statusCode}).',
@@ -493,12 +524,14 @@ class GoogleDriveService {
       'mimeType': _folderMimeType,
       if (parentId != null) 'parents': <String>[parentId],
     };
-    final createRes = await _httpClient.post(
-      Uri.parse(_driveFilesBase),
-      headers: await _authHeaders(
-        extra: const <String, String>{'Content-Type': 'application/json'},
+    final encodedCreateBody = jsonEncode(createBody);
+    final createRes = await _sendWithAuthRetry(
+      (headers) => _httpClient.post(
+        Uri.parse(_driveFilesBase),
+        headers: headers,
+        body: encodedCreateBody,
       ),
-      body: jsonEncode(createBody),
+      extraHeaders: const <String, String>{'Content-Type': 'application/json'},
     );
 
     if (createRes.statusCode < 200 || createRes.statusCode >= 300) {
@@ -530,7 +563,6 @@ class GoogleDriveService {
 
     final rootId = await ensureAppFolder();
     final jsonFolderId = await ensureJsonFolder();
-    final headers = await _authHeaders();
     final query =
         "('$jsonFolderId' in parents or '$rootId' in parents) and trashed = false and name contains '.chemnote.json'";
 
@@ -544,7 +576,9 @@ class GoogleDriveService {
       },
     );
 
-    final response = await _httpClient.get(uri, headers: headers);
+    final response = await _sendWithAuthRetry(
+      (headers) => _httpClient.get(uri, headers: headers),
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw GoogleDriveException(
         'Không thể tải danh sách sổ tay trên Drive (${response.statusCode}).',
@@ -661,11 +695,10 @@ class GoogleDriveService {
       ..add(contentBytes)
       ..add(utf8.encode('\r\n--$boundary--\r\n'));
 
-    final headers = await _authHeaders(
-      extra: <String, String>{
-        'Content-Type': 'multipart/related; boundary=$boundary',
-      },
-    );
+    final bodyBytes = bodyBuilder.toBytes();
+    final extraHeaders = <String, String>{
+      'Content-Type': 'multipart/related; boundary=$boundary',
+    };
 
     final http.Response response;
     if (existingFileId != null && existingFileId.isNotEmpty) {
@@ -675,10 +708,13 @@ class GoogleDriveService {
           'fields': 'id, name, modifiedTime',
         },
       );
-      response = await _httpClient.patch(
-        updateUri,
-        headers: headers,
-        body: bodyBuilder.toBytes(),
+      response = await _sendWithAuthRetry(
+        (headers) => _httpClient.patch(
+          updateUri,
+          headers: headers,
+          body: bodyBytes,
+        ),
+        extraHeaders: extraHeaders,
       );
     } else {
       final createUri = Uri.parse(_driveUploadBase).replace(
@@ -687,10 +723,13 @@ class GoogleDriveService {
           'fields': 'id, name, modifiedTime',
         },
       );
-      response = await _httpClient.post(
-        createUri,
-        headers: headers,
-        body: bodyBuilder.toBytes(),
+      response = await _sendWithAuthRetry(
+        (headers) => _httpClient.post(
+          createUri,
+          headers: headers,
+          body: bodyBytes,
+        ),
+        extraHeaders: extraHeaders,
       );
     }
 
@@ -727,7 +766,9 @@ class GoogleDriveService {
     final uri = Uri.parse('$_driveFilesBase/$driveFileId').replace(
       queryParameters: const <String, String>{'alt': 'media'},
     );
-    final response = await _httpClient.get(uri, headers: await _authHeaders());
+    final response = await _sendWithAuthRetry(
+      (headers) => _httpClient.get(uri, headers: headers),
+    );
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw GoogleDriveException(
         'Không thể tải xuống sổ tay từ Drive (${response.statusCode}).',
@@ -752,8 +793,9 @@ class GoogleDriveService {
     }
 
     final uri = Uri.parse('$_driveFilesBase/$driveFileId');
-    final response =
-        await _httpClient.delete(uri, headers: await _authHeaders());
+    final response = await _sendWithAuthRetry(
+      (headers) => _httpClient.delete(uri, headers: headers),
+    );
     if (response.statusCode != 204 &&
         response.statusCode != 200 &&
         response.statusCode != 404) {

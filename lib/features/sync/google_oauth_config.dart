@@ -111,13 +111,16 @@ class GoogleOAuthConfig {
   }
 
   /// Tạo URL ủy quyền OAuth 2.0 với PKCE (S256) và access_type=offline để lấy refresh_token.
-  /// Hỗ trợ `redirectUriOverride` cho RFC 8252 Loopback IP Redirect (`http://127.0.0.1:<port>/oauth2redirect`).
+  /// Hỗ trợ `redirectUriOverride` cho RFC 8252 Loopback IP Redirect (`http://127.0.0.1:<port>/oauth2redirect`)
+  /// và `loginHint` để chọn sẵn tài khoản Google khi kết nối lại.
   Uri buildAuthorizationUri({
     required String clientId,
     required String codeChallenge,
     required String state,
     String? redirectUriOverride,
+    String? loginHint,
   }) {
+    final trimmedHint = loginHint?.trim();
     return Uri.parse(authorizationEndpoint).replace(
       queryParameters: <String, String>{
         'client_id': clientId,
@@ -129,6 +132,8 @@ class GoogleOAuthConfig {
         'access_type': 'offline',
         'prompt': 'consent',
         'state': state,
+        if (trimmedHint != null && trimmedHint.isNotEmpty)
+          'login_hint': trimmedHint,
       },
     );
   }
