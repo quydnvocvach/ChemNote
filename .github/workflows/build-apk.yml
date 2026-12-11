@@ -176,21 +176,18 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.14.0 with APK
+      - name: Publish Release v3.14.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.14.0
-          name: ChemNote Pro v3.14.0 (Đặt tên từng trang, cuộn Danh sách trang mượt 144Hz & bảo vệ hoàn tác 2 ngón cho PDF/Ảnh)
+          tag_name: v3.14.1
+          name: ChemNote Pro v3.14.1 (Tự thu gọn thanh cuộn cạnh phải chống chạm nhầm & ghi nhớ vị trí thanh bút yêu thích)
           body: |
-            ### ChemNote Pro v3.14.0
-            - **Đặt & đổi tên từng trang ngay trong Danh sách trang:**
-              - Bấm biểu tượng bút chì hoặc nhãn tên ở góc dưới mỗi thẻ trang để đặt/đổi tên (ví dụ: *Chương 1 - Nhiệt động*, *Bài tập Hóa hữu cơ*, *Đề thi giữa kỳ*...); xóa trống để khôi phục nhãn mặc định `Trang N`.
-              - Lưu tức thì `< 2ms` qua SQLite WAL (`saveSinglePage`), hiển thị rõ trên thẻ lưới trang, hỗ trợ tìm kiếm và đồng bộ Google Drive 2 chiều đầy đủ.
-            - **Tối ưu cuộn Danh sách trang mượt 144Hz cho sổ PDF hàng trăm trang:**
-              - Tách widget `PageGridThumbnail` siêu nhẹ kết hợp bộ nhớ đệm LRU `PageGridThumbnailCache` (giải mã nền `targetWidth: 220`, hoãn decode khi đang vuốt nhanh, lược giản nét vẽ LOD), loại bỏ hoàn toàn tình trạng khựng khung hình từ `FittedBox`/`CanvasPainter` khi kéo nhanh.
-            - **Khôi phục nút Hoàn tác PDF & Bảo vệ cử chỉ chạm 2 ngón:**
-              - Nút mũi tên **Hoàn tác (Undo)** trên thanh công cụ tiếp tục hoàn tác chính xác các thao tác nhập PDF cũng như chèn/dán ảnh.
-              - Cử chỉ **chạm 2 ngón (Two-Finger Tap)** giờ sẽ không vô tình hoàn tác nhầm trang PDF vừa nhập hay ảnh vừa chèn/dán (hiển thị thông báo nhẹ hướng dẫn dùng nút mũi tên Undo trên thanh công cụ khi cần), trong khi nét bút vẫn hoàn tác 2 ngón mượt mà như cũ.
+            ### ChemNote Pro v3.14.1
+            - **Thanh cuộn trang cạnh phải tự động thu gọn siêu mảnh (chống chạm nhầm khi viết):**
+              - Hiển thị nhanh nhãn `Trang X / Y` khi mở sổ hoặc chuyển tab, sau `1,8 giây` (hoặc ngay khi bắt đầu đặt bút M-Pencil vẽ nét) tự động thu gọn thành tay nắm mảnh `6×44px` sát mép phải (vùng chạm chỉ `18px`), giúp viết sát lề phải cực kỳ thoải mái không lo quẹt nhầm.
+              - Chạm 1 lần để bung nhãn `Trang X / Y` (không vô tình mở Danh sách trang), chạm lần 2 khi đang bung để mở Danh sách trang, hoặc kéo trượt trực tiếp ở 144Hz để tua trang siêu mượt.
+            - **Ghi nhớ vị trí thanh bút yêu thích (`QuickPenFavoritesDock`):**
+              - Tự động lưu vị trí kéo dọc theo tỷ lệ chuẩn hóa `[0.0, 1.0]` vào cấu hình ứng dụng, giữ nguyên đúng vị trí bạn đặt khi xoay ngang/dọc, chuyển sổ hoặc khởi động lại ứng dụng mà không bị bật về giữa màn hình.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

@@ -53,6 +53,7 @@ class AppState extends ChangeNotifier {
   // Danh sách bút ưa thích BẮT ĐẦU TRỐNG — chỉ chứa các bút do người dùng tự ghim bằng nút Sao (★)
   List<PenPreset> _favoritePens = [];
   bool _showFavoritesBar = true;
+  double? _favoritesDockTopFraction;
 
   // Danh sách đường dẫn hình dán tùy chỉnh được thêm từ ảnh đã cắt ("Thêm vào hình dán")
   List<String> _customStickers = [];
@@ -204,6 +205,7 @@ class AppState extends ChangeNotifier {
 
   List<PenPreset> get favoritePens => List.unmodifiable(_favoritePens);
   bool get showFavoritesBar => _showFavoritesBar;
+  double? get favoritesDockTopFraction => _favoritesDockTopFraction;
   List<String> get customStickers => List.unmodifiable(_customStickers);
   List<String> get customCoverPaths => List.unmodifiable(_customCoverPaths);
   List<String> get randomCoverPaths => List.unmodifiable(_randomCoverPaths);
@@ -275,6 +277,18 @@ class AppState extends ChangeNotifier {
     if (_showFavoritesBar == value) return;
     _showFavoritesBar = value;
     notifyListeners();
+  }
+
+  void setFavoritesDockTopFraction(double fraction) {
+    if (!fraction.isFinite) return;
+    final double clamped = fraction.clamp(0.0, 1.0).toDouble();
+    if (_favoritesDockTopFraction != null &&
+        (_favoritesDockTopFraction! - clamped).abs() < 0.001) {
+      return;
+    }
+    _favoritesDockTopFraction = clamped;
+    notifyListeners();
+    _persistPrefsMap();
   }
 
   void setPdfExportDirectory(String? dir) {
@@ -477,6 +491,8 @@ class AppState extends ChangeNotifier {
         'bookFontSize': _bookFontSize,
         'bookLineHeight': _bookLineHeight,
         'bookHorizontalMargin': _bookHorizontalMargin,
+        if (_favoritesDockTopFraction != null)
+          'favoritesDockTopFraction': _favoritesDockTopFraction,
       }),
     );
   }
@@ -960,6 +976,11 @@ class AppState extends ChangeNotifier {
                     _bookHorizontalMargin)
                 .clamp(20.0, 96.0)
                 .toDouble();
+        final rawFavDockFrac = penPrefs['favoritesDockTopFraction'];
+        if (rawFavDockFrac is num && rawFavDockFrac.isFinite) {
+          _favoritesDockTopFraction =
+              rawFavDockFrac.toDouble().clamp(0.0, 1.0).toDouble();
+        }
         if (_keepScreenAwake) {
           unawaited(HardwareService.instance.setKeepScreenOn(true));
         }

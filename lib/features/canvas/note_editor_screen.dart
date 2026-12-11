@@ -202,10 +202,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   late String _activeNotebookId;
   int _currentPageIndex = 0;
   final ValueNotifier<int> _currentPageIndexNotifier = ValueNotifier<int>(0);
-  final ValueNotifier<double?> _favoritesDockTopNotifier =
+  final ValueNotifier<double?> _favoritesDockTopFractionNotifier =
       ValueNotifier<double?>(null);
   final ValueNotifier<int> _renderedWindowCenterNotifier = ValueNotifier<int>(0);
   bool _isScrubbingPages = false;
+  bool _pageScrollbarExpanded = true;
+  Timer? _pageScrollbarCollapseTimer;
   Timer? _scrubPrefetchTimer;
   BookTextContent? _bookTextContent;
   String? _loadedBookContentId;
@@ -961,6 +963,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _activeNotebookId = widget.notebookId;
     final appState = context.read<AppState>();
     _appStateRef = appState;
+    _favoritesDockTopFractionNotifier.value =
+        appState.favoritesDockTopFraction;
     final initialNb = appState.getNotebookById(_activeNotebookId);
     final int pageCount = initialNb?.pages.length ?? 1;
     _useExplicitInitialPage = widget.initialPageIndex != null;
@@ -1013,8 +1017,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
     _transitionSettleTimer =
         Timer(const Duration(milliseconds: 320), _settleInitialTransition);
+    _schedulePageScrollbarCollapse();
 
     _initHardwareBridge();
+  }
+
+  void _schedulePageScrollbarCollapse() {
+    _pageScrollbarCollapseTimer?.cancel();
+    _pageScrollbarCollapseTimer = Timer(
+      const Duration(milliseconds: 1800),
+      () {
+        if (!mounted || _isScrubbingPages) return;
+        if (_pageScrollbarExpanded) {
+          setState(() => _pageScrollbarExpanded = false);
+        }
+      },
+    );
+  }
+
+  void _expandPageScrollbar({bool autoCollapse = true}) {
+    _pageScrollbarCollapseTimer?.cancel();
+    if (!_pageScrollbarExpanded && mounted) {
+      setState(() => _pageScrollbarExpanded = true);
+    }
+    if (autoCollapse) {
+      _schedulePageScrollbarCollapse();
+    }
+  }
+
+  void _collapsePageScrollbarImmediately() {
+    _pageScrollbarCollapseTimer?.cancel();
+    if (_pageScrollbarExpanded && !_isScrubbingPages && mounted) {
+      setState(() => _pageScrollbarExpanded = false);
+    }
   }
 
   void _onRouteAnimationStatus(AnimationStatus status) {
@@ -1102,6 +1137,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _lassoLongPressTimer?.cancel();
     _imageLongPressTimer?.cancel();
     _shapeHoldTimer?.cancel();
+    _pageScrollbarCollapseTimer?.cancel();
     _scrubPrefetchTimer?.cancel();
     _recordingElapsedTimer?.cancel();
     _audioPollTimer?.cancel();
@@ -1122,7 +1158,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _currentPageIndexNotifier.dispose();
     _renderedWindowCenterNotifier.dispose();
     _activeDrawingPageIdNotifier.dispose();
-    _favoritesDockTopNotifier.dispose();
+    _favoritesDockTopFractionNotifier.dispose();
     _activeStrokeNotifier.removeListener(_onLiveOverlayChanged);
     _eraserCursorNotifier.removeListener(_onLiveOverlayChanged);
     _lassoPathNotifier.removeListener(_onLiveOverlayChanged);
@@ -1526,6 +1562,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             targetNb.pages[targetStartPage].id;
       }
       _isScrubbingPages = false;
+      _pageScrollbarExpanded = true;
       _scrubPrefetchTimer?.cancel();
       _isZoomLocked = false;
       _lockedZoomScale = null;
@@ -1554,6 +1591,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       }
       _repaintVersion++;
     });
+    _schedulePageScrollbarCollapse();
     unawaited(BookTtsService.instance.stop());
     if (_isBookMode(targetNb)) {
       unawaited(BookFlipSoundService.instance.preload());
@@ -2524,6 +2562,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
 
     if (_activeTool.isDrawingTool) {
+      if (_pageScrollbarExpanded && !_isScrubbingPages) {
+        _collapsePageScrollbarImmediately();
+      }
       final zoomScale = appState.zoomAdaptiveStroke
           ? _transformController.value.getMaxScaleOnAxis().clamp(0.5, 4.0)
           : 1.0;
@@ -8537,21 +8578,26 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     if (appState.showFavoritesBar &&
                         appState.favoritePens.isNotEmpty)
                       ValueListenableBuilder<double?>(
-                        valueListenable: _favoritesDockTopNotifier,
-                        builder: (_, customTop, __) {
+                        valueListenable: _favoritesDockTopFractionNotifier,
+                        builder: (_, customFraction, __) {
+                          const double minTop = 12.0;
                           final double estHeight =
                               92.0 + appState.favoritePens.length * 40.0;
                           final double maxTop = math.max(
-                            12.0,
+                            minTop,
                             vpSize.height - estHeight - 12.0,
                           );
-                          final double defaultTop =
-                              ((vpSize.height - estHeight) * 0.5)
-                                  .clamp(12.0, maxTop)
-                                  .toDouble();
-                          final double effectiveTop = (customTop ?? defaultTop)
-                              .clamp(12.0, maxTop)
+                          final double usableSpan =
+                              math.max(0.0, maxTop - minTop);
+                          final double effectiveFrac = (customFraction ??
+                                  appState.favoritesDockTopFraction ??
+                                  0.5)
+                              .clamp(0.0, 1.0)
                               .toDouble();
+                          final double effectiveTop =
+                              (minTop + effectiveFrac * usableSpan)
+                                  .clamp(minTop, maxTop)
+                                  .toDouble();
 
                           return Positioned(
                             left: 4,
@@ -8566,14 +8612,34 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 _setOverlayDragging(true);
                               },
                               onVerticalDragDelta: (dy) {
-                                final double cur =
-                                    _favoritesDockTopNotifier.value ??
-                                        defaultTop;
-                                _favoritesDockTopNotifier.value =
-                                    (cur + dy).clamp(12.0, maxTop).toDouble();
+                                if (usableSpan > 0.5) {
+                                  final double curFrac =
+                                      (_favoritesDockTopFractionNotifier
+                                                  .value ??
+                                              appState
+                                                  .favoritesDockTopFraction ??
+                                              0.5)
+                                          .clamp(0.0, 1.0)
+                                          .toDouble();
+                                  final double nextTop =
+                                      (minTop + curFrac * usableSpan + dy)
+                                          .clamp(minTop, maxTop)
+                                          .toDouble();
+                                  _favoritesDockTopFractionNotifier.value =
+                                      ((nextTop - minTop) / usableSpan)
+                                          .clamp(0.0, 1.0)
+                                          .toDouble();
+                                }
                               },
                               onVerticalDragEnd: () {
                                 _setOverlayDragging(false);
+                                final double? savedFrac =
+                                    _favoritesDockTopFractionNotifier.value;
+                                if (savedFrac != null) {
+                                  appState.setFavoritesDockTopFraction(
+                                    savedFrac,
+                                  );
+                                }
                               },
                               onSelectPreset: (preset) {
                                 setState(() {
@@ -8662,18 +8728,32 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             ? 0.0
                             : (pillIdx / (pageCount - 1)).clamp(0.0, 1.0);
                         final double thumbTop = trackTop + frac * trackHeight;
+                        final bool isExpanded =
+                            _pageScrollbarExpanded || _isScrubbingPages;
 
                         return Positioned(
                           top: thumbTop,
-                          right: 10,
+                          right: isExpanded ? 10 : 2,
                           child: GestureDetector(
+                            key: const ValueKey<String>(
+                              'editor_page_scrollbar',
+                            ),
                             behavior: HitTestBehavior.opaque,
-                            onTap: () => _openPageGridModal(notebook),
+                            onTap: () {
+                              if (!isExpanded) {
+                                _expandPageScrollbar(autoCollapse: true);
+                                return;
+                              }
+                              _schedulePageScrollbarCollapse();
+                              _openPageGridModal(notebook);
+                            },
                             onVerticalDragStart: (_) {
+                              _pageScrollbarCollapseTimer?.cancel();
                               _stopScrollFling();
                               _scrubPrefetchTimer?.cancel();
                               _setOverlayDragging(true);
                               setState(() {
+                                _pageScrollbarExpanded = true;
                                 _isScrubbingPages = true;
                               });
                             },
@@ -8694,6 +8774,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                               setState(() {
                                 _isScrubbingPages = false;
                               });
+                              _schedulePageScrollbarCollapse();
                               _scheduleSaveViewportState();
                               final curNb =
                                   _getNotebook(context, listen: false);
@@ -8709,6 +8790,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                               setState(() {
                                 _isScrubbingPages = false;
                               });
+                              _schedulePageScrollbarCollapse();
                               _scheduleSaveViewportState();
                               final curNb =
                                   _getNotebook(context, listen: false);
@@ -8716,46 +8798,71 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 _prefetchNearbyPdfPages(curNb);
                               }
                             },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 6,
-                              ),
-                              decoration: BoxDecoration(
-                                color:
-                                    EditorColors.obsidianSurface.withAlpha(225),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(
-                                  color: EditorColors.activeBlue.withAlpha(110),
-                                ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Colors.black38,
-                                    blurRadius: 6,
-                                    offset: Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(
-                                    Icons.unfold_more_rounded,
-                                    size: 13,
-                                    color: EditorColors.activeBlue,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Trang ${pillIdx + 1} / $pageCount',
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: Colors.white,
+                            child: !isExpanded
+                                ? Padding(
+                                    padding:
+                                        const EdgeInsets.fromLTRB(10, 6, 2, 6),
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 180),
+                                      curve: Curves.easeOutCubic,
+                                      width: 6,
+                                      height: 44,
+                                      decoration: BoxDecoration(
+                                        color: EditorColors.obsidianSurface
+                                            .withAlpha(175),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                          color: EditorColors.activeBlue
+                                              .withAlpha(155),
+                                          width: 1.0,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : AnimatedContainer(
+                                    duration: const Duration(milliseconds: 180),
+                                    curve: Curves.easeOutCubic,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: EditorColors.obsidianSurface
+                                          .withAlpha(225),
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: EditorColors.activeBlue
+                                            .withAlpha(110),
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Colors.black38,
+                                          blurRadius: 6,
+                                          offset: Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const Icon(
+                                          Icons.unfold_more_rounded,
+                                          size: 13,
+                                          color: EditorColors.activeBlue,
+                                        ),
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          'Trang ${pillIdx + 1} / $pageCount',
+                                          style: const TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                ],
-                              ),
-                            ),
                           ),
                         );
                       },
