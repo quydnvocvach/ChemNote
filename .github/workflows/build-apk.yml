@@ -183,7 +183,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v3.14.2
-          name: ChemNote Pro v3.14.2 (Bản vá khẩn cấp P0: Khắc phục triệt để lỗi trống sổ khi mở lại app trên Android/HarmonyOS & tự khôi phục dữ liệu cục bộ)
+          name: "ChemNote Pro v3.14.2 (Bản vá khẩn cấp P0 — Khắc phục triệt để lỗi trống sổ khi mở lại app trên Android/HarmonyOS & tự khôi phục dữ liệu cục bộ)"
           body: |
             ### ChemNote Pro v3.14.2 (Khuyến nghị cập nhật ngay!)
             - **Khắc phục triệt để lỗi mở lại ứng dụng bị trống sổ (phải bấm Đồng bộ lại) trên Android & Huawei HarmonyOS:**
