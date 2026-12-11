@@ -209,27 +209,33 @@ void main() {
       'Test 3: AppUpdaterService.checkForUpdate prefers MatePad/arm64 APK over arm32 APK and parses assetSizeBytes',
       () async {
         final mockClient = MockClient((request) async {
-          return http.Response(
-            jsonEncode(<String, dynamic>{
-              'tag_name': 'v9.9.9',
-              'html_url': 'https://github.com/quydnvocvach/ChemNote/releases/tag/v9.9.9',
-              'body': 'Bản cập nhật siêu nhẹ arm64 cho MatePad 11.5"S',
-              'assets': <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'name': 'ChemNote-Android-arm32-release.apk',
-                  'size': 21000000,
-                  'browser_download_url':
-                      'https://github.com/quydnvocvach/ChemNote/releases/download/v9.9.9/ChemNote-Android-arm32-release.apk',
-                },
-                <String, dynamic>{
-                  'name': 'ChemNote-MatePad-11.5s-release.apk',
-                  'size': 26500000,
-                  'browser_download_url':
-                      'https://github.com/quydnvocvach/ChemNote/releases/download/v9.9.9/ChemNote-MatePad-11.5s-release.apk',
-                },
-              ],
-            }),
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'tag_name': 'v9.9.9',
+                'html_url':
+                    'https://github.com/quydnvocvach/ChemNote/releases/tag/v9.9.9',
+                'body': 'Bản cập nhật siêu nhẹ arm64 cho MatePad 11.5"S',
+                'assets': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'name': 'ChemNote-Android-arm32-release.apk',
+                    'size': 21000000,
+                    'browser_download_url':
+                        'https://github.com/quydnvocvach/ChemNote/releases/download/v9.9.9/ChemNote-Android-arm32-release.apk',
+                  },
+                  <String, dynamic>{
+                    'name': 'ChemNote-MatePad-11.5s-release.apk',
+                    'size': 26500000,
+                    'browser_download_url':
+                        'https://github.com/quydnvocvach/ChemNote/releases/download/v9.9.9/ChemNote-MatePad-11.5s-release.apk',
+                  },
+                ],
+              }),
+            ),
             200,
+            headers: const <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
           );
         });
 
