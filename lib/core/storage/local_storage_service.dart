@@ -693,7 +693,7 @@ class LocalStorageService {
         return await _loadNotebooksFromDirectory(backupDir);
       }
     } catch (_) {}
-    return const [];
+    return <Notebook>[];
   }
 
   Future<List<Notebook>> _loadNotebooksFromJsonFiles() async {

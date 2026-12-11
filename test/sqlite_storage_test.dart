@@ -648,9 +648,9 @@ void main() {
         try {
           final now = DateTime.utc(2026, 12, 11, 20, 40);
 
-          // Build 1 oversized page (>650 KB UTF-8 JSON) with 420 multi-point strokes + Vietnamese/emoji text
+          // Build 1 oversized page (>650 KB UTF-8 JSON) with 520 multi-point strokes + Vietnamese/emoji text
           final hugeStrokes = <Stroke>[
-            for (int s = 0; s < 420; s++)
+            for (int s = 0; s < 520; s++)
               Stroke(
                 id: 'huge-stroke-$s',
                 toolType: ToolType.fountainPen,
@@ -725,9 +725,9 @@ void main() {
 
           final reloadedHuge = loaded.pages.first;
           expect(reloadedHuge.id, 'oversized-p0');
-          expect(reloadedHuge.strokes.length, 420);
+          expect(reloadedHuge.strokes.length, 520);
           expect(reloadedHuge.strokes.first.id, 'huge-stroke-0');
-          expect(reloadedHuge.strokes.last.id, 'huge-stroke-419');
+          expect(reloadedHuge.strokes.last.id, 'huge-stroke-519');
           expect(reloadedHuge.strokes.last.points.length, 18);
           expect(reloadedHuge.textElements.single.text, unicodeText);
 
