@@ -16,6 +16,7 @@ import '../../core/models/drawing_elements.dart';
 import '../../core/models/note_page.dart';
 import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
+import '../../core/services/app_update_dialog.dart';
 import '../../core/services/app_updater_service.dart';
 import '../../core/services/hardware_service.dart';
 import '../books/book_flip_sound_service.dart';
@@ -5825,33 +5826,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       return;
     }
 
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Có bản cập nhật ChemNote v${info.latestVersion}'),
-        content: SingleChildScrollView(
-          child: Text(
-            info.releaseNotes.trim().isNotEmpty
-                ? info.releaseNotes.trim()
-                : 'Phiên bản mới đã sẵn sàng trên GitHub Releases. Nhấn tải để cài đặt APK mới nhất cho MatePad 11.5"S.',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Để sau'),
-          ),
-          FilledButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              AppUpdaterService.openDownloadUrl(info.downloadUrl);
-            },
-            icon: const Icon(Icons.download_rounded, size: 18),
-            label: const Text('Tải APK mới'),
-          ),
-        ],
-      ),
-    );
+    await showChemNoteUpdateDialog(context, info);
   }
 
   // ===========================================================================

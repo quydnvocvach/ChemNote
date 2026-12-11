@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../../core/models/note_page.dart';
 import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
+import '../../core/services/app_update_dialog.dart';
 import '../../core/services/app_updater_service.dart';
 import '../canvas/note_editor_screen.dart';
 import '../canvas/paper_templates.dart';
@@ -717,32 +718,7 @@ class _BookReaderScreenState extends State<BookReaderScreen> {
     final info = await AppUpdaterService.checkForUpdate();
     if (!mounted) return;
     if (info.hasUpdate) {
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Có phiên bản mới v${info.latestVersion}'),
-          content: Text(
-            info.releaseNotes.isNotEmpty
-                ? info.releaseNotes
-                : 'Phiên bản mới đã sẵn sàng trên GitHub Releases.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Để sau'),
-            ),
-            FilledButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                if (info.downloadUrl.isNotEmpty) {
-                  unawaited(AppUpdaterService.openDownloadUrl(info.downloadUrl));
-                }
-              },
-              child: const Text('Tải APK'),
-            ),
-          ],
-        ),
-      );
+      await showChemNoteUpdateDialog(context, info);
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

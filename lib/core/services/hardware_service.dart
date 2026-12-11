@@ -495,6 +495,24 @@ class HardwareService {
     }
   }
 
+  /// Mở trình cài đặt APK gốc của Android / HarmonyOS thông qua `FileProvider`.
+  /// Trả về `'launched'`, `'needs_permission'`, `'missing_file'`, `'unsupported'`, hoặc `'error:...'`.
+  Future<String> installApk(String filePath) async {
+    if (kIsWeb) return 'unsupported';
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty) return 'missing_file';
+    try {
+      final status = await _channel.invokeMethod<String>('installApk', {
+        'path': trimmed,
+      });
+      return status ?? 'unsupported';
+    } on MissingPluginException {
+      return 'unsupported';
+    } on PlatformException {
+      return 'unsupported';
+    }
+  }
+
   /// Kích hoạt sự kiện gõ đúp bút giả lập phục vụ kiểm thử đơn vị.
   @visibleForTesting
   void emitStylusDoubleTapForTesting() {

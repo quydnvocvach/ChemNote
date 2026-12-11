@@ -16,6 +16,7 @@ import '../../core/models/folder.dart';
 import '../../core/models/note_page.dart';
 import '../../core/models/notebook.dart';
 import '../../core/providers/app_state.dart';
+import '../../core/services/app_update_dialog.dart';
 import '../../core/services/app_updater_service.dart';
 import '../../core/theme/app_theme.dart';
 import '../books/book_world_screen.dart';
@@ -874,9 +875,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               );
                             } else if (info.hasUpdate) {
                               Navigator.of(ctx).pop();
-                              await AppUpdaterService.openDownloadUrl(
-                                info.downloadUrl,
-                              );
+                              if (!context.mounted) return;
+                              await showChemNoteUpdateDialog(context, info);
                             } else {
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
