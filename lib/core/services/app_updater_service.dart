@@ -7,7 +7,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:url_launcher/url_launcher.dart';
 
-const String kAppVersion = '3.14.1';
+const String kAppVersion = '3.14.2';
 const String kGithubReleasesLatestApi =
     'https://api.github.com/repos/quydnvocvach/ChemNote/releases/latest';
 const String kGithubReleasesFallbackUrl =

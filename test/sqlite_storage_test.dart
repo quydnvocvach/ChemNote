@@ -633,5 +633,287 @@ void main() {
         }
       }
     });
+
+    test(
+      'Test 8: oversized page (>650 KB with Vietnamese & emoji) + 25 normal pages survive chunked SUBSTR & batched reads with exact parity',
+      () async {
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_sqlite_oversized_');
+        final storage1 = LocalStorageService(
+          baseDirectory: tempDir,
+          sqliteDatabaseFactory: databaseFactoryFfi,
+        );
+        LocalStorageService? storage2;
+
+        try {
+          final now = DateTime.utc(2026, 12, 11, 20, 40);
+
+          // Build 1 oversized page (>650 KB UTF-8 JSON) with 420 multi-point strokes + Vietnamese/emoji text
+          final hugeStrokes = <Stroke>[
+            for (int s = 0; s < 420; s++)
+              Stroke(
+                id: 'huge-stroke-$s',
+                toolType: ToolType.fountainPen,
+                colorValue: 0xFF0F172A,
+                width: 2.4,
+                points: [
+                  for (int p = 0; p < 18; p++)
+                    StrokePoint(
+                      x: 15.0 + p * 22.5,
+                      y: 25.0 + (s % 60) * 16.0 + p * 0.5,
+                      pressure: 0.72,
+                    ),
+                ],
+              ),
+          ];
+          final unicodeText = List.filled(
+            600,
+            'Điện hóa học ⚗️⚡ — Phương trình Nernst: E = E° − (RT/nF)·lnQ (Fe³⁺/Fe²⁺ = +0.77 V). ',
+          ).join();
+          final hugePage = NotePage(
+            id: 'oversized-p0',
+            index: 0,
+            templateType: PaperTemplateType.sageRibbon,
+            paperColor: PaperColorType.cream,
+            strokes: hugeStrokes,
+            textElements: [
+              TextElement(
+                id: 'unicode-txt-1',
+                x: 40,
+                y: 80,
+                width: 600,
+                text: unicodeText,
+              ),
+            ],
+            updatedAt: now,
+          );
+          final encodedByteLen = utf8.encode(jsonEncode(hugePage.toJson())).length;
+          expect(encodedByteLen, greaterThan(650 * 1024));
+
+          final allPages = <NotePage>[
+            hugePage,
+            for (int i = 1; i <= 25; i++)
+              _makePage(
+                'normal-p$i',
+                i,
+                now,
+                strokes: [_makeStroke('norm-s-$i', offset: i * 2.0)],
+              ),
+          ];
+
+          final nb = Notebook(
+            id: 'nb-oversized-26',
+            title: 'Sổ Siêu Nặng 26 Trang',
+            pages: allPages,
+            createdAt: now,
+            updatedAt: now,
+          );
+
+          await storage1.saveNotebook(nb);
+          await storage1.flushNotebookWrites();
+          await storage1.close();
+
+          // Reopen cold in a brand-new LocalStorageService & verify exact parity
+          storage2 = LocalStorageService(
+            baseDirectory: tempDir,
+            sqliteDatabaseFactory: databaseFactoryFfi,
+          );
+          final loadedList = await storage2.loadNotebooks();
+          expect(loadedList.length, 1);
+          final loaded = loadedList.single;
+          expect(loaded.pages.length, 26);
+
+          final reloadedHuge = loaded.pages.first;
+          expect(reloadedHuge.id, 'oversized-p0');
+          expect(reloadedHuge.strokes.length, 420);
+          expect(reloadedHuge.strokes.first.id, 'huge-stroke-0');
+          expect(reloadedHuge.strokes.last.id, 'huge-stroke-419');
+          expect(reloadedHuge.strokes.last.points.length, 18);
+          expect(reloadedHuge.textElements.single.text, unicodeText);
+
+          for (int i = 1; i <= 25; i++) {
+            expect(loaded.pages[i].id, 'normal-p$i');
+            expect(loaded.pages[i].index, i);
+            expect(loaded.pages[i].strokes.single.id, 'norm-s-$i');
+          }
+        } finally {
+          await storage1.close();
+          if (storage2 != null) await storage2.close();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'Test 9: self-heals notebooks from notebooks_legacy_backup/ when SQLite is empty, and permanent delete prevents resurrection',
+      () async {
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_sqlite_selfheal_');
+        final now = DateTime.utc(2026, 12, 11, 20, 42);
+
+        final probeStorage = LocalStorageService(
+          baseDirectory: tempDir,
+          enableSqlite: false,
+        );
+        final rootDir = await probeStorage.getRootDirectory();
+        final backupDir = Directory(
+          '${rootDir.path}${Platform.pathSeparator}notebooks_legacy_backup',
+        );
+        await backupDir.create(recursive: true);
+
+        final nb1 = Notebook(
+          id: 'heal-nb-1',
+          title: 'Hóa Phân Tích (Bản Sao Lưu)',
+          pages: [
+            _makePage('h1-p0', 0, now, strokes: [_makeStroke('h1-s0')]),
+            _makePage(
+              'h1-p1',
+              1,
+              now,
+              pdfBackgroundPath: '/storage/slides/ana_1.png',
+              pdfPageNumber: 1,
+            ),
+          ],
+          createdAt: now,
+          updatedAt: now,
+        );
+        final nb2 = Notebook(
+          id: 'heal-nb-2',
+          title: 'Hóa Vô Cơ (Bản Sao Lưu)',
+          pages: [_makePage('h2-p0', 0, now)],
+          createdAt: now.subtract(const Duration(hours: 1)),
+          updatedAt: now.subtract(const Duration(hours: 1)),
+        );
+
+        await File(
+          '${backupDir.path}${Platform.pathSeparator}${nb1.id}.json',
+        ).writeAsString(jsonEncode(nb1.toJson()));
+        await File(
+          '${backupDir.path}${Platform.pathSeparator}${nb2.id}.json',
+        ).writeAsString(jsonEncode(nb2.toJson()));
+
+        final storage1 = LocalStorageService(
+          baseDirectory: tempDir,
+          sqliteDatabaseFactory: databaseFactoryFfi,
+        );
+        LocalStorageService? storage2;
+        try {
+          // 1. Opening empty SQLite DB automatically recovers both notebooks from legacy backup
+          final recovered = await storage1.loadNotebooks();
+          expect(recovered.length, 2);
+          expect(await storage1.sqliteStore!.hasNotebook(nb1.id), isTrue);
+          expect(await storage1.sqliteStore!.countPagesInDb(nb1.id), 2);
+          expect(await storage1.sqliteStore!.hasNotebook(nb2.id), isTrue);
+
+          // 2. Permanently deleting nb1 removes both SQLite row AND notebooks_legacy_backup/heal-nb-1.json
+          await storage1.deleteNotebookFile(nb1.id);
+          await storage1.flushNotebookWrites();
+          expect(
+            await File(
+              '${backupDir.path}${Platform.pathSeparator}${nb1.id}.json',
+            ).exists(),
+            isFalse,
+          );
+          await storage1.close();
+
+          // 3. Reopening cold must NOT resurrect deleted nb1
+          storage2 = LocalStorageService(
+            baseDirectory: tempDir,
+            sqliteDatabaseFactory: databaseFactoryFfi,
+          );
+          final afterRestart = await storage2.loadNotebooks();
+          expect(afterRestart.map((n) => n.id).toList(), [nb2.id]);
+        } finally {
+          await storage1.close();
+          if (storage2 != null) await storage2.close();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'Test 10: WAL checkpoint + cold reopen loads 100% of upsertNotebookFromSync notebooks immediately without re-syncing',
+      () async {
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_sqlite_wal_reopen_');
+        final storage1 = LocalStorageService(
+          baseDirectory: tempDir,
+          sqliteDatabaseFactory: databaseFactoryFfi,
+        );
+        final appState1 = AppState(storage: storage1);
+        LocalStorageService? storage2;
+        AppState? appState2;
+
+        try {
+          final now = DateTime.utc(2026, 12, 11, 20, 44);
+          for (int idx = 1; idx <= 3; idx++) {
+            final syncedNb = Notebook(
+              id: 'synced-nb-$idx',
+              title: 'Sổ Đồng Bộ #$idx',
+              driveFileId: 'drive-id-$idx',
+              syncStatus: SyncStatus.synced,
+              createdAt: now.subtract(Duration(days: idx)),
+              updatedAt: now.subtract(Duration(minutes: idx)),
+              lastOpenedAt: now.subtract(Duration(minutes: idx)),
+              pages: [
+                _makePage(
+                  'sn-$idx-p0',
+                  0,
+                  now,
+                  strokes: [_makeStroke('sn-stroke-$idx')],
+                ),
+                _makePage(
+                  'sn-$idx-p1',
+                  1,
+                  now,
+                  templateType: PaperTemplateType.blank,
+                  paperColor: PaperColorType.white,
+                  pdfBackgroundPath: '/storage/sync/doc_${idx}_p1.png',
+                  pdfPageNumber: 1,
+                ),
+              ],
+            );
+            await appState1.upsertNotebookFromSync(syncedNb);
+          }
+
+          await appState1.flushPendingSaves();
+          await storage1.close();
+
+          // Cold reopen in brand-new AppState (simulating app restart with zero network sync)
+          storage2 = LocalStorageService(
+            baseDirectory: tempDir,
+            sqliteDatabaseFactory: databaseFactoryFfi,
+          );
+          appState2 = AppState(storage: storage2);
+          await appState2.loadAll();
+
+          expect(appState2.notebooks.length, 3);
+          for (int idx = 1; idx <= 3; idx++) {
+            final loaded = appState2.getNotebookById('synced-nb-$idx');
+            expect(loaded, isNotNull);
+            expect(loaded!.title, 'Sổ Đồng Bộ #$idx');
+            expect(loaded.driveFileId, 'drive-id-$idx');
+            expect(loaded.pages.length, 2);
+            expect(loaded.pages[0].strokes.single.id, 'sn-stroke-$idx');
+            expect(
+              loaded.pages[1].pdfBackgroundPath,
+              '/storage/sync/doc_${idx}_p1.png',
+            );
+          }
+        } finally {
+          appState1.dispose();
+          appState2?.dispose();
+          await storage1.close();
+          if (storage2 != null) await storage2.close();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
   });
 }

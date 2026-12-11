@@ -178,22 +178,20 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.14.1 with APK
+      - name: Publish Release v3.14.2 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.14.1
-          name: ChemNote Pro v3.14.1 (APK arm64 siêu gọn ~25 MB, tải cập nhật 6 luồng & cài 1 chạm, tự thu gọn thanh cuộn cạnh phải & nhớ vị trí thanh bút)
+          tag_name: v3.14.2
+          name: ChemNote Pro v3.14.2 (Bản vá khẩn cấp P0: Khắc phục triệt để lỗi trống sổ khi mở lại app trên Android/HarmonyOS & tự khôi phục dữ liệu cục bộ)
           body: |
-            ### ChemNote Pro v3.14.1
-            - **Tách bản cài đặt `arm64-v8a` chuyên biệt cho Huawei MatePad 11.5"S & Android 64-bit (giảm ~60% dung lượng APK xuống ~25 MB):**
-              - Loại bỏ thư viện kiến trúc thừa (`armeabi-v7a`, `x86_64`) khỏi `ChemNote-MatePad-11.5s-release.apk` giúp tải về và cài đặt nhanh gấp ~2,5 lần (kèm bản `ChemNote-Android-arm32-release.apk` riêng cho thiết bị Android 32-bit cũ).
-            - **Trình tải cập nhật đa luồng 6 kết nối & cài đặt 1 chạm ngay trong ứng dụng:**
-              - Chia nhỏ file APK thành từng mảnh `2 MB` tải song song 6 luồng trên socket TCP độc lập (`Connection: close`, tự retry khi nghẽn mạng), hiển thị tốc độ tải thực tế (`MB/s`), kiểm tra toàn vẹn chữ ký ZIP/APK và tự gọi trình cài đặt Android/HarmonyOS ngay khi tải xong (có hướng dẫn cấp quyền rõ ràng, không cần tải lại).
-            - **Thanh cuộn trang cạnh phải tự động thu gọn siêu mảnh (chống chạm nhầm khi viết):**
-              - Hiển thị nhanh nhãn `Trang X / Y` khi mở sổ hoặc chuyển tab, sau `1,8 giây` (hoặc ngay khi bắt đầu đặt bút M-Pencil vẽ nét) tự động thu gọn thành tay nắm mảnh `6×44px` sát mép phải (vùng chạm chỉ `18px`), chạm 1 lần để bung nhãn, chạm lần 2 để mở Danh sách trang, hoặc kéo trượt trực tiếp ở 144Hz.
-            - **Ghi nhớ vị trí thanh bút yêu thích (`QuickPenFavoritesDock`):**
-              - Lưu tự động vị trí kéo dọc theo tỷ lệ chuẩn hóa `[0.0, 1.0]`, giữ nguyên đúng vị trí bạn đặt khi xoay ngang/dọc, chuyển sổ hoặc khởi động lại ứng dụng.
+            ### ChemNote Pro v3.14.2 (Khuyến nghị cập nhật ngay!)
+            - **Khắc phục triệt để lỗi mở lại ứng dụng bị trống sổ (phải bấm Đồng bộ lại) trên Android & Huawei HarmonyOS:**
+              - Loại bỏ hoàn toàn lỗi tràn bộ đệm `CursorWindow` 2 MB (`SQLiteBlobTooBigException`) khi đọc sổ có nhiều nét viết hoặc nhiều trang PDF bằng cơ chế chia lô theo dung lượng (`<= 450 KB` / tối đa 16 trang mỗi lô) và đọc phân mảnh `SUBSTR(page_json, pos, 120000)` chuẩn Unicode/tiếng Việt cho mọi trang lớn.
+              - Tách an toàn các lệnh `PRAGMA` SQLite (`WAL`, `synchronous`, `temp_store`, `busy_timeout`) ra `onOpen` với `rawQuery` bọc chống lỗi từng lệnh, chia nhỏ `txn.batch()` khi ghi (`8 trang` hoặc `256 KB`/lần), và tự động `wal_checkpoint(PASSIVE)` mỗi khi lưu nền hoặc đóng app.
+            - **Tự động khôi phục & Chống mất dữ liệu tuyệt đối:**
+              - Xác minh đủ sổ và đủ số trang trong SQLite trước khi chuyển bản JSON cũ sang `notebooks_legacy_backup/`, tự động hồi phục từ bản sao lưu cục bộ nếu DB trống, và ghi dự phòng sang JSON ngay lập tức nếu SQLite gặp sự cố I/O.
+            - **Giữ nguyên bản APK `arm64-v8a` siêu gọn (~22,5 MB) & Trình cập nhật đa luồng 6 kết nối 1 chạm** từ v3.14.1.
           files: |
             ChemNote-MatePad-11.5s-release.apk
             ChemNote-Android-arm32-release.apk

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../models/drawing_elements.dart';
@@ -37,9 +38,16 @@ DateTime? _parseDateTimeOrNull(Object? raw) {
 ///
 /// Mỗi `NotePage` được lưu thành 1 dòng riêng trong bảng `note_pages` với khóa ngoại
 /// `ON DELETE CASCADE` trỏ tới bảng `notebooks`, giúp lưu 1 trang đang vẽ chỉ mất <2ms,
+/// đọc theo lô giới hạn dung lượng (tránh hoàn toàn lỗi tràn CursorWindow 2MB trên Android),
 /// nối trang PDF nguyên tử và cập nhật viewport/metadata mà không bao giờ đụng vào `note_pages`.
 class SqliteNotebookStore {
   static const int _schemaVersion = 1;
+  static const int _maxBatchBytes = 450 * 1024;
+  static const int _maxBatchPages = 16;
+  static const int _oversizedPageCharThreshold = 150000;
+  static const int _largePageSubstrChars = 120000;
+  static const int _insertBatchMaxPages = 8;
+  static const int _insertBatchMaxChars = 256 * 1024;
 
   static const String _createNotebooksTableSql = '''
 CREATE TABLE notebooks (
@@ -132,12 +140,25 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         options: OpenDatabaseOptions(
           version: _schemaVersion,
           onConfigure: (db) async {
-            await db.execute('PRAGMA foreign_keys = ON');
-            // Bắt buộc dùng rawQuery thay vì execute vì PRAGMA journal_mode trả về 1 dòng kết quả
-            // và Android SQLiteDatabase.execSQL sẽ ném ngoại lệ nếu dùng execute.
-            await db.rawQuery('PRAGMA journal_mode = WAL');
-            await db.execute('PRAGMA synchronous = NORMAL');
-            await db.execute('PRAGMA temp_store = MEMORY');
+            try {
+              await db.execute('PRAGMA foreign_keys = ON');
+            } catch (_) {}
+          },
+          onOpen: (db) async {
+            // Chạy từng PRAGMA trong try/catch riêng bằng rawQuery ngoài transaction
+            // để tương thích an toàn trên mọi bản SQLite Android & Huawei HarmonyOS.
+            try {
+              await db.rawQuery('PRAGMA journal_mode = WAL');
+            } catch (_) {}
+            try {
+              await db.rawQuery('PRAGMA synchronous = NORMAL');
+            } catch (_) {}
+            try {
+              await db.rawQuery('PRAGMA temp_store = MEMORY');
+            } catch (_) {}
+            try {
+              await db.rawQuery('PRAGMA busy_timeout = 5000');
+            } catch (_) {}
           },
           onCreate: (db, version) async {
             await db.execute(_createNotebooksTableSql);
@@ -270,6 +291,93 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
     }
   }
 
+  /// Chèn danh sách `NotePage` theo từng lô nhỏ (tối đa 8 trang hoặc 256 KB/lô)
+  /// để tránh vượt giới hạn IPC Binder trên Android khi lưu sổ tay lớn.
+  Future<void> _insertPagesChunked(
+    Transaction txn,
+    String notebookId,
+    List<NotePage> pages, {
+    int? startIndexOverride,
+  }) async {
+    if (pages.isEmpty) return;
+    Batch batch = txn.batch();
+    int batchCount = 0;
+    int batchChars = 0;
+
+    for (int i = 0; i < pages.length; i++) {
+      final int? idxOverride =
+          startIndexOverride != null ? startIndexOverride + i : null;
+      final row = _pageToRow(notebookId, pages[i], indexOverride: idxOverride);
+      final int rowChars = (row['page_json'] as String).length;
+      if (batchCount > 0 &&
+          (batchCount >= _insertBatchMaxPages ||
+              batchChars + rowChars >= _insertBatchMaxChars)) {
+        await batch.commit(noResult: true);
+        batch = txn.batch();
+        batchCount = 0;
+        batchChars = 0;
+      }
+      batch.insert(
+        'note_pages',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      batchCount++;
+      batchChars += rowChars;
+      if (batchCount >= _insertBatchMaxPages ||
+          batchChars >= _insertBatchMaxChars) {
+        await batch.commit(noResult: true);
+        batch = txn.batch();
+        batchCount = 0;
+        batchChars = 0;
+      }
+    }
+
+    if (batchCount > 0) {
+      await batch.commit(noResult: true);
+    }
+  }
+
+  /// Đọc từng lát 120.000 ký tự Unicode (`SUBSTR` 1-indexed) cho các trang rất lớn (>450 KB)
+  /// để không bao giờ vượt giới hạn CursorWindow 2 MB của Android SQLite.
+  Future<String?> _readLargePageJson(
+    Database db,
+    String pageId,
+    int charLen,
+  ) async {
+    if (charLen <= 0) return null;
+    final buffer = StringBuffer();
+    int pos = 1;
+    while (pos <= charLen) {
+      final rows = await db.rawQuery(
+        'SELECT SUBSTR(page_json, ?, ?) AS chunk FROM note_pages WHERE id = ?',
+        [pos, _largePageSubstrChars, pageId],
+      );
+      if (rows.isEmpty) break;
+      final chunk = rows.first['chunk'] as String?;
+      if (chunk == null || chunk.isEmpty) break;
+      buffer.write(chunk);
+      final int codePointsRead = chunk.runes.length;
+      if (codePointsRead <= 0) break;
+      pos += codePointsRead;
+    }
+    return buffer.isEmpty ? null : buffer.toString();
+  }
+
+  NotePage? _decodePageJson(String? rawJson, int dbIndex) {
+    if (rawJson == null || rawJson.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) return null;
+      final parsed = NotePage.fromJson(decoded);
+      return parsed.index == dbIndex
+          ? parsed
+          : parsed.copyWith(index: dbIndex);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<bool> hasNotebook(String notebookId) async {
     final db = await open();
     final rows = await db.query(
@@ -293,30 +401,155 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
     final notebookRows = await db.query('notebooks');
     if (notebookRows.isEmpty) return <Notebook>[];
 
-    final pageRows = await db.query(
-      'note_pages',
-      orderBy: 'notebook_id ASC, page_index ASC',
+    // Bước B: Chỉ truy vấn metadata gọn nhẹ (không kéo page_json) để tránh SQLiteBlobTooBigException.
+    final metaRows = await db.rawQuery(
+      'SELECT id, notebook_id, page_index, LENGTH(page_json) AS char_len, '
+      'LENGTH(CAST(page_json AS BLOB)) AS byte_len '
+      'FROM note_pages ORDER BY notebook_id ASC, page_index ASC',
     );
-    final pagesByNotebook = <String, List<NotePage>>{};
-    for (final row in pageRows) {
+
+    final orderedMeta = <({
+      String id,
+      String notebookId,
+      int pageIndex,
+      int charLen,
+      int byteLen,
+    })>[];
+    final oversizedPages = <({
+      String id,
+      String notebookId,
+      int pageIndex,
+      int charLen,
+      int byteLen,
+    })>[];
+    final normalPages = <({
+      String id,
+      String notebookId,
+      int pageIndex,
+      int charLen,
+      int byteLen,
+    })>[];
+
+    for (final row in metaRows) {
+      final id = row['id'] as String?;
       final notebookId = row['notebook_id'] as String?;
-      final pageJsonRaw = row['page_json'] as String?;
-      if (notebookId == null || pageJsonRaw == null || pageJsonRaw.isEmpty) {
-        continue;
+      if (id == null || notebookId == null) continue;
+      final pageIndex = (row['page_index'] as num?)?.toInt() ?? 0;
+      final charLen = (row['char_len'] as num?)?.toInt() ?? 0;
+      final byteLen = (row['byte_len'] as num?)?.toInt() ?? charLen;
+      final meta = (
+        id: id,
+        notebookId: notebookId,
+        pageIndex: pageIndex,
+        charLen: charLen,
+        byteLen: byteLen,
+      );
+      orderedMeta.add(meta);
+      if (byteLen > _maxBatchBytes || charLen > _oversizedPageCharThreshold) {
+        oversizedPages.add(meta);
+      } else {
+        normalPages.add(meta);
       }
+    }
+
+    final decodedPagesById = <String, NotePage>{};
+
+    // Bước C1: Đọc riêng từng trang quá lớn bằng SUBSTR phân mảnh (an toàn kể cả trang 50 MB).
+    for (final meta in oversizedPages) {
       try {
-        final decoded = jsonDecode(pageJsonRaw);
-        if (decoded is! Map<String, dynamic>) continue;
-        final parsed = NotePage.fromJson(decoded);
-        final dbIndex = (row['page_index'] as num?)?.toInt() ?? parsed.index;
-        final normalized =
-            parsed.index == dbIndex ? parsed : parsed.copyWith(index: dbIndex);
-        pagesByNotebook.putIfAbsent(notebookId, () => <NotePage>[]).add(
-              normalized,
-            );
-      } catch (_) {
-        // Bỏ qua trang bị hỏng để không ảnh hưởng toàn bộ sổ tay.
+        final rawJson = await _readLargePageJson(db, meta.id, meta.charLen);
+        final page = _decodePageJson(rawJson, meta.pageIndex);
+        if (page != null) {
+          decodedPagesById[meta.id] = page;
+        }
+      } catch (e) {
+        debugPrint(
+          '[SqliteNotebookStore] Failed reading oversized page ${meta.id}: $e',
+        );
       }
+    }
+
+    // Bước C2: Gom các trang thường thành từng lô theo ngân sách <= 450 KB và tối đa 16 trang/lô.
+    final batches = <List<({
+      String id,
+      String notebookId,
+      int pageIndex,
+      int charLen,
+      int byteLen,
+    })>>[];
+    var currentBatch = <({
+      String id,
+      String notebookId,
+      int pageIndex,
+      int charLen,
+      int byteLen,
+    })>[];
+    int currentBatchBytes = 0;
+
+    for (final meta in normalPages) {
+      if (currentBatch.isNotEmpty &&
+          (currentBatch.length >= _maxBatchPages ||
+              currentBatchBytes + meta.byteLen > _maxBatchBytes)) {
+        batches.add(currentBatch);
+        currentBatch = [];
+        currentBatchBytes = 0;
+      }
+      currentBatch.add(meta);
+      currentBatchBytes += meta.byteLen;
+    }
+    if (currentBatch.isNotEmpty) {
+      batches.add(currentBatch);
+    }
+
+    for (final batch in batches) {
+      try {
+        final placeholders = List<String>.filled(batch.length, '?').join(',');
+        final ids = batch.map((m) => m.id).toList();
+        final rows = await db.query(
+          'note_pages',
+          columns: const ['id', 'notebook_id', 'page_index', 'page_json'],
+          where: 'id IN ($placeholders)',
+          whereArgs: ids,
+        );
+        for (final row in rows) {
+          final id = row['id'] as String?;
+          if (id == null) continue;
+          final dbIndex = (row['page_index'] as num?)?.toInt() ?? 0;
+          final page = _decodePageJson(row['page_json'] as String?, dbIndex);
+          if (page != null) {
+            decodedPagesById[id] = page;
+          }
+        }
+      } catch (e) {
+        debugPrint(
+          '[SqliteNotebookStore] Batch page query failed (${batch.length} pages), '
+          'falling back to chunked single-page reads: $e',
+        );
+        for (final meta in batch) {
+          try {
+            final rawJson =
+                await _readLargePageJson(db, meta.id, meta.charLen);
+            final page = _decodePageJson(rawJson, meta.pageIndex);
+            if (page != null) {
+              decodedPagesById[meta.id] = page;
+            }
+          } catch (innerErr) {
+            debugPrint(
+              '[SqliteNotebookStore] Fallback page read failed (${meta.id}): $innerErr',
+            );
+          }
+        }
+      }
+    }
+
+    // Bước D: Ghép danh sách trang đúng thứ tự page_index cho từng sổ tay.
+    final pagesByNotebook = <String, List<NotePage>>{};
+    for (final meta in orderedMeta) {
+      final page = decodedPagesById[meta.id];
+      if (page == null) continue;
+      pagesByNotebook.putIfAbsent(meta.notebookId, () => <NotePage>[]).add(
+            page,
+          );
     }
 
     final notebooks = <Notebook>[];
@@ -346,25 +579,30 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         whereArgs: [notebook.id],
       );
       final keepIds = notebook.pages.map((p) => p.id).toSet();
-      final batch = txn.batch();
+      final staleIds = <String>[];
       for (final row in existingPageRows) {
         final existingId = row['id'] as String?;
         if (existingId != null && !keepIds.contains(existingId)) {
-          batch.delete(
-            'note_pages',
-            where: 'id = ? AND notebook_id = ?',
-            whereArgs: [existingId, notebook.id],
-          );
+          staleIds.add(existingId);
         }
       }
-      for (int i = 0; i < notebook.pages.length; i++) {
-        batch.insert(
-          'note_pages',
-          _pageToRow(notebook.id, notebook.pages[i], indexOverride: i),
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+      if (staleIds.isNotEmpty) {
+        final deleteBatch = txn.batch();
+        for (final staleId in staleIds) {
+          deleteBatch.delete(
+            'note_pages',
+            where: 'id = ? AND notebook_id = ?',
+            whereArgs: [staleId, notebook.id],
+          );
+        }
+        await deleteBatch.commit(noResult: true);
       }
-      await batch.commit(noResult: true);
+      await _insertPagesChunked(
+        txn,
+        notebook.id,
+        notebook.pages,
+        startIndexOverride: 0,
+      );
     });
   }
 
@@ -382,17 +620,16 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
       );
       if (updatedRows == 0) {
         await txn.insert('notebooks', _notebookToRow(notebook));
-        final batch = txn.batch();
-        for (int i = 0; i < notebook.pages.length; i++) {
-          final current = notebook.pages[i];
-          final target = current.id == page.id ? page : current;
-          batch.insert(
-            'note_pages',
-            _pageToRow(notebook.id, target, indexOverride: i),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
-        await batch.commit(noResult: true);
+        final mergedPages = <NotePage>[
+          for (final current in notebook.pages)
+            current.id == page.id ? page : current,
+        ];
+        await _insertPagesChunked(
+          txn,
+          notebook.id,
+          mergedPages,
+          startIndexOverride: 0,
+        );
         return;
       }
       final idxInList = notebook.pages.indexWhere((p) => p.id == page.id);
@@ -424,26 +661,17 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         where: 'id = ?',
         whereArgs: [notebook.id],
       );
-      final batch = txn.batch();
       if (updatedRows == 0) {
         await txn.insert('notebooks', _notebookToRow(notebook));
-        for (int i = 0; i < notebook.pages.length; i++) {
-          batch.insert(
-            'note_pages',
-            _pageToRow(notebook.id, notebook.pages[i], indexOverride: i),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
+        await _insertPagesChunked(
+          txn,
+          notebook.id,
+          notebook.pages,
+          startIndexOverride: 0,
+        );
       } else {
-        for (final page in appendedPages) {
-          batch.insert(
-            'note_pages',
-            _pageToRow(notebook.id, page),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
+        await _insertPagesChunked(txn, notebook.id, appendedPages);
       }
-      await batch.commit(noResult: true);
     });
   }
 
@@ -463,17 +691,16 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         where: 'id = ?',
         whereArgs: [notebook.id],
       );
-      final batch = txn.batch();
       if (updatedRows == 0) {
         await txn.insert('notebooks', _notebookToRow(notebook));
-        for (int i = 0; i < notebook.pages.length; i++) {
-          batch.insert(
-            'note_pages',
-            _pageToRow(notebook.id, notebook.pages[i], indexOverride: i),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
+        await _insertPagesChunked(
+          txn,
+          notebook.id,
+          notebook.pages,
+          startIndexOverride: 0,
+        );
       } else {
+        final batch = txn.batch();
         for (final deletedId in deletedPageIds) {
           batch.delete(
             'note_pages',
@@ -490,8 +717,8 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
             whereArgs: [notebook.pages[i].id, notebook.id],
           );
         }
+        await batch.commit(noResult: true);
       }
-      await batch.commit(noResult: true);
     });
   }
 
@@ -507,17 +734,16 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         where: 'id = ?',
         whereArgs: [notebook.id],
       );
-      final batch = txn.batch();
       if (updatedRows == 0) {
         await txn.insert('notebooks', _notebookToRow(notebook));
-        for (int i = 0; i < notebook.pages.length; i++) {
-          batch.insert(
-            'note_pages',
-            _pageToRow(notebook.id, notebook.pages[i], indexOverride: i),
-            conflictAlgorithm: ConflictAlgorithm.replace,
-          );
-        }
+        await _insertPagesChunked(
+          txn,
+          notebook.id,
+          notebook.pages,
+          startIndexOverride: 0,
+        );
       } else {
+        final batch = txn.batch();
         for (int i = 0; i < notebook.pages.length; i++) {
           batch.update(
             'note_pages',
@@ -526,8 +752,8 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
             whereArgs: [notebook.pages[i].id, notebook.id],
           );
         }
+        await batch.commit(noResult: true);
       }
-      await batch.commit(noResult: true);
     });
   }
 
@@ -593,6 +819,15 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
     return (rows.first['cnt'] as num?)?.toInt() ?? 0;
   }
 
+  Future<void> checkpointWal() async {
+    final db = _db;
+    if (db != null && db.isOpen) {
+      try {
+        await db.rawQuery('PRAGMA wal_checkpoint(PASSIVE)');
+      } catch (_) {}
+    }
+  }
+
   Future<void> close() async {
     final inflight = _openFuture;
     _openFuture = null;
@@ -606,6 +841,9 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
       }
     }
     if (db != null && db.isOpen) {
+      try {
+        await db.rawQuery('PRAGMA wal_checkpoint(PASSIVE)');
+      } catch (_) {}
       await db.close();
     }
   }

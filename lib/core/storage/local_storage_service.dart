@@ -96,22 +96,23 @@ class LocalStorageService {
       _sqliteUnavailable = true;
       _sqliteStore = null;
       return null;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[LocalStorageService] SQLite open failed, using JSON: $e');
       _sqliteUnavailable = true;
       _sqliteStore = null;
       return null;
     }
   }
 
-  /// Di chuyển an toàn một lần duy nhất các tệp JSON sổ tay cũ (`notebooks/*.json`) vào SQLite
-  /// và sao lưu bản gốc sang `notebooks_legacy_backup/` (tuyệt đối không xóa vĩnh viễn).
-  Future<void> _migrateLegacyJsonNotebooksIfNeeded(
+  /// Di chuyển an toàn một lần duy nhất các tệp JSON sổ tay cũ (`notebooks/*.json`) vào SQLite,
+  /// kiểm chứng số trang đã nằm trong SQLite trước khi sao lưu bản gốc sang `notebooks_legacy_backup/`.
+  Future<bool> _migrateLegacyJsonNotebooksIfNeeded(
     SqliteNotebookStore store,
   ) async {
     try {
       final root = await getRootDirectory();
       final legacyDir = Directory('${root.path}${Platform.pathSeparator}notebooks');
-      if (!await legacyDir.exists()) return;
+      if (!await legacyDir.exists()) return true;
       final entities = await legacyDir.list().toList();
       final files = entities
           .whereType<File>()
@@ -119,10 +120,11 @@ class LocalStorageService {
             (f) => f.path.endsWith('.json') && !f.path.contains('.tmp.'),
           )
           .toList();
-      if (files.isEmpty) return;
+      if (files.isEmpty) return true;
 
       final existingIds = await store.listNotebookIds();
       Directory? backupDir;
+      bool allClean = true;
 
       for (final file in files) {
         try {
@@ -134,8 +136,20 @@ class LocalStorageService {
           if (nb == null) continue;
           if (!existingIds.contains(nb.id)) {
             await store.upsertFullNotebook(nb);
-            existingIds.add(nb.id);
           }
+          // Xác minh chắc chắn sổ & đủ số trang đã nằm trong SQLite trước khi dời tệp JSON gốc.
+          final hasInDb = await store.hasNotebook(nb.id);
+          final pageCountInDb =
+              hasInDb ? await store.countPagesInDb(nb.id) : -1;
+          if (!hasInDb || pageCountInDb < nb.pages.length) {
+            debugPrint(
+              '[LocalStorageService] Migration verification incomplete for ${nb.id}: '
+              'hasInDb=$hasInDb pages=$pageCountInDb/${nb.pages.length}',
+            );
+            allClean = false;
+            continue;
+          }
+          existingIds.add(nb.id);
           backupDir ??= await _getSubdirectory('notebooks_legacy_backup');
           final fileName = file.uri.pathSegments.isNotEmpty
               ? file.uri.pathSegments.last
@@ -150,12 +164,18 @@ class LocalStorageService {
               await file.delete();
             }
           }
-        } catch (_) {
+        } catch (e) {
           // Giữ nguyên tệp gốc nếu giải mã/di chuyển gặp lỗi để không bao giờ mất dữ liệu.
+          debugPrint(
+            '[LocalStorageService] Legacy JSON migration skipped for ${file.path}: $e',
+          );
+          allClean = false;
         }
       }
-    } catch (_) {
-      // Bỏ qua an toàn nếu thư mục chưa tồn tại.
+      return allClean;
+    } catch (e) {
+      debugPrint('[LocalStorageService] Legacy JSON migration error: $e');
+      return false;
     }
   }
 
@@ -218,6 +238,7 @@ class LocalStorageService {
         eagerError: false,
       );
     }
+    await _sqliteStore?.checkpointWal();
   }
 
   Future<void> _atomicWriteString(
@@ -584,20 +605,109 @@ class LocalStorageService {
     if (store != null) {
       try {
         if (!_legacyMigrationChecked) {
-          await _migrateLegacyJsonNotebooksIfNeeded(store);
-          _legacyMigrationChecked = true;
+          final migratedCleanly =
+              await _migrateLegacyJsonNotebooksIfNeeded(store);
+          if (migratedCleanly) {
+            _legacyMigrationChecked = true;
+          }
         }
-        return await store.loadAllNotebooks();
-      } catch (_) {
-        // Fallback sang đọc JSON nếu SQLite gặp lỗi bất ngờ.
+        var sqliteNotebooks = await store.loadAllNotebooks();
+
+        // Gộp thêm bất kỳ tệp JSON nào còn sót lại trong notebooks/ (ví dụ sau fallback ghi lỗi).
+        final root = await getRootDirectory();
+        final notebooksDir =
+            Directory('${root.path}${Platform.pathSeparator}notebooks');
+        if (await notebooksDir.exists()) {
+          final leftoverJson = await _loadNotebooksFromDirectory(notebooksDir);
+          if (leftoverJson.isNotEmpty) {
+            final byId = <String, Notebook>{
+              for (final nb in sqliteNotebooks) nb.id: nb,
+            };
+            bool mergedAny = false;
+            for (final candidate in leftoverJson) {
+              final existing = byId[candidate.id];
+              if (existing == null ||
+                  candidate.updatedAt.isAfter(existing.updatedAt)) {
+                byId[candidate.id] = candidate;
+                mergedAny = true;
+                try {
+                  await store.upsertFullNotebook(candidate);
+                } catch (e) {
+                  debugPrint(
+                    '[LocalStorageService] Failed merging fallback JSON ${candidate.id} into SQLite: $e',
+                  );
+                }
+              }
+            }
+            if (mergedAny) {
+              sqliteNotebooks = byId.values.toList()
+                ..sort((a, b) {
+                  final cmp = b.effectiveOpenedAt.compareTo(a.effectiveOpenedAt);
+                  if (cmp != 0) return cmp;
+                  return b.updatedAt.compareTo(a.updatedAt);
+                });
+            }
+          }
+        }
+
+        // Tự phục hồi nếu người dùng từ bản v3.13/v3.14 có DB trống nhưng còn bản sao lưu JSON.
+        if (sqliteNotebooks.isEmpty) {
+          final backupDir = Directory(
+            '${root.path}${Platform.pathSeparator}notebooks_legacy_backup',
+          );
+          if (await backupDir.exists()) {
+            final recovered = await _loadNotebooksFromDirectory(backupDir);
+            if (recovered.isNotEmpty) {
+              debugPrint(
+                '[LocalStorageService] Self-healing ${recovered.length} notebooks from notebooks_legacy_backup/',
+              );
+              for (final nb in recovered) {
+                try {
+                  await store.upsertFullNotebook(nb);
+                } catch (e) {
+                  debugPrint(
+                    '[LocalStorageService] Self-heal upsert failed for ${nb.id}: $e',
+                  );
+                }
+              }
+              return recovered;
+            }
+          }
+        }
+
+        return sqliteNotebooks;
+      } catch (e) {
+        debugPrint(
+          '[LocalStorageService] SQLite loadAllNotebooks failed, falling back to JSON/backup: $e',
+        );
       }
     }
-    return _loadNotebooksFromJsonFiles();
+    final jsonNotebooks = await _loadNotebooksFromJsonFiles();
+    if (jsonNotebooks.isNotEmpty) return jsonNotebooks;
+    try {
+      final root = await getRootDirectory();
+      final backupDir = Directory(
+        '${root.path}${Platform.pathSeparator}notebooks_legacy_backup',
+      );
+      if (await backupDir.exists()) {
+        return await _loadNotebooksFromDirectory(backupDir);
+      }
+    } catch (_) {}
+    return const [];
   }
 
   Future<List<Notebook>> _loadNotebooksFromJsonFiles() async {
     try {
       final dir = await _getSubdirectory('notebooks');
+      return _loadNotebooksFromDirectory(dir);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<Notebook>> _loadNotebooksFromDirectory(Directory dir) async {
+    try {
+      if (!await dir.exists()) return [];
       final entities = await dir.list().toList();
       final files = entities
           .whereType<File>()
@@ -672,10 +782,16 @@ class LocalStorageService {
         }
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.upsertFullNotebook(notebook);
-        } else {
-          await _writeNotebookJsonFile(notebook);
+          try {
+            await store.upsertFullNotebook(notebook);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite saveNotebook failed (${notebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(notebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -688,10 +804,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.saveSinglePage(updatedNotebook, page);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.saveSinglePage(updatedNotebook, page);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite saveSinglePage failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -708,10 +830,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.appendPages(updatedNotebook, appendedPages);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.appendPages(updatedNotebook, appendedPages);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite appendNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -728,10 +856,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.deletePages(updatedNotebook, deletedPageIds);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.deletePages(updatedNotebook, deletedPageIds);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite deleteNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -744,10 +878,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.reorderPages(updatedNotebook);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.reorderPages(updatedNotebook);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite reorderNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -760,10 +900,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.updateNotebookViewportOnly(updatedNotebook);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.updateNotebookViewportOnly(updatedNotebook);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite saveNotebookViewportOnly failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -776,10 +922,16 @@ class LocalStorageService {
       try {
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.updateNotebookMetadataOnly(updatedNotebook);
-        } else {
-          await _writeNotebookJsonFile(updatedNotebook);
+          try {
+            await store.updateNotebookMetadataOnly(updatedNotebook);
+            return;
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite saveNotebookMetadataOnly failed (${updatedNotebook.id}), falling back to JSON: $e',
+            );
+          }
         }
+        await _writeNotebookJsonFile(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -802,11 +954,25 @@ class LocalStorageService {
         }
         final store = await _getSqliteStore();
         if (store != null) {
-          await store.deleteNotebook(notebookId);
+          try {
+            await store.deleteNotebook(notebookId);
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] SQLite deleteNotebook failed ($notebookId): $e',
+            );
+          }
         }
         final file = await _getNotebookFile(notebookId);
         if (await file.exists()) {
           await file.delete();
+        }
+        // Xóa cả bản sao lưu cũ trong notebooks_legacy_backup/ để sổ đã xóa vĩnh viễn không tự hồi sinh.
+        final root = await getRootDirectory();
+        final backupFile = File(
+          '${root.path}${Platform.pathSeparator}notebooks_legacy_backup${Platform.pathSeparator}$notebookId.json',
+        );
+        if (await backupFile.exists()) {
+          await backupFile.delete();
         }
       } catch (_) {
         // Bỏ qua an toàn nếu tệp hoặc thư mục đã bị xóa trước đó.
