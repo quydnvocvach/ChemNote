@@ -103,7 +103,7 @@ void main() {
         folderId: 'folder-org',
         coverStyle: 'molecular',
         coverColorValue: 0xFF0F766E,
-        defaultTemplate: PaperTemplateType.hexGrid,
+        defaultTemplate: PaperTemplateType.hexagonal,
         defaultPaperColor: PaperColorType.cream,
         defaultOrientationLandscape: true,
         pages: [
@@ -111,7 +111,7 @@ void main() {
             'ln-p0',
             0,
             now,
-            templateType: PaperTemplateType.hexGrid,
+            templateType: PaperTemplateType.hexagonal,
             paperColor: PaperColorType.cream,
             strokes: [_makeStroke('s-legacy-1')],
             isBookmarked: true,
@@ -176,7 +176,7 @@ void main() {
         final mNote = migrated.firstWhere((n) => n.id == legacyNote.id);
         expect(mNote.title, 'Hóa Hữu Cơ — Bài Giảng');
         expect(mNote.folderId, 'folder-org');
-        expect(mNote.defaultTemplate, PaperTemplateType.hexGrid);
+        expect(mNote.defaultTemplate, PaperTemplateType.hexagonal);
         expect(mNote.defaultPaperColor, PaperColorType.cream);
         expect(mNote.defaultOrientationLandscape, isTrue);
         expect(mNote.syncStatus, SyncStatus.synced);
