@@ -42,6 +42,7 @@ import 'paper_templates.dart';
 import 'pro_tools_overlay.dart';
 import 'smart_scroll_helper.dart';
 import 'stroke_engine.dart';
+import 'widgets/page_grid_thumbnail.dart';
 
 /// Huawei Notes × GoodNotes 6 Pro Note Editor optimized for
 /// Huawei MatePad 11.5"S (144Hz PaperMatte) + M-Pencil 3 (NearLink).
@@ -1211,14 +1212,22 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   List<_EditorUndoEntry> _redoStackFor(String notebookId) =>
       _notebookRedoStacks.putIfAbsent(notebookId, () => <_EditorUndoEntry>[]);
 
-  void _pushUndo(NotePage snapshot) {
+  void _pushUndo(NotePage snapshot, {bool blockTwoFingerUndo = false}) {
     final stack = _undoStackFor(_activeNotebookId);
-    stack.add(_EditorUndoEntry.page(snapshot));
+    stack.add(
+      _EditorUndoEntry.page(
+        snapshot,
+        blockTwoFingerUndo: blockTwoFingerUndo,
+      ),
+    );
     if (stack.length > _maxHistory) stack.removeAt(0);
     _redoStackFor(_activeNotebookId).clear();
   }
 
-  void _pushNotebookPagesUndo(Notebook notebook) {
+  void _pushNotebookPagesUndo(
+    Notebook notebook, {
+    bool blockTwoFingerUndo = false,
+  }) {
     final stack = _undoStackFor(notebook.id);
     stack.add(
       _EditorUndoEntry.notebookPages(
@@ -1226,10 +1235,27 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         _currentPageIndex
             .clamp(0, math.max(0, notebook.pages.length - 1))
             .toInt(),
+        blockTwoFingerUndo: blockTwoFingerUndo,
       ),
     );
     if (stack.length > _maxHistory) stack.removeAt(0);
     _redoStackFor(notebook.id).clear();
+  }
+
+  bool _canTwoFingerUndo(Notebook notebook) {
+    final stack = _undoStackFor(notebook.id);
+    for (int i = stack.length - 1; i >= 0; i--) {
+      final entry = stack[i];
+      if (entry.isNotebookLevel) {
+        return !entry.blockTwoFingerUndo;
+      }
+      final targetPage = entry.pageSnapshot;
+      if (targetPage != null &&
+          notebook.pages.any((p) => p.id == targetPage.id)) {
+        return !entry.blockTwoFingerUndo;
+      }
+    }
+    return false;
   }
 
   NotePage _latestPage(NotePage fallback) {
@@ -1300,6 +1326,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     NotePage updatedPage, {
     NotePage? undoSnapshot,
     bool fastInkCommit = false,
+    bool blockTwoFingerUndo = false,
   }) async {
     _viewportDirty = true;
     final bool canFastCommit = fastInkCommit &&
@@ -1309,7 +1336,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (canFastCommit) {
       final bool prevCanUndo = _undoStackFor(_activeNotebookId).isNotEmpty;
       final bool prevCanRedo = _redoStackFor(_activeNotebookId).isNotEmpty;
-      if (undoSnapshot != null) _pushUndo(undoSnapshot);
+      if (undoSnapshot != null) {
+        _pushUndo(undoSnapshot, blockTwoFingerUndo: blockTwoFingerUndo);
+      }
       _bumpPageRepaint(updatedPage.id);
       await _appStateRef.updatePage(
         _activeNotebookId,
@@ -1326,7 +1355,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       }
       return;
     }
-    if (undoSnapshot != null) _pushUndo(undoSnapshot);
+    if (undoSnapshot != null) {
+      _pushUndo(undoSnapshot, blockTwoFingerUndo: blockTwoFingerUndo);
+    }
     _bumpPageRepaint(updatedPage.id);
     await context.read<AppState>().updatePage(_activeNotebookId, updatedPage);
   }
@@ -1366,7 +1397,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   Future<void> _applyHistoryStep(
     Notebook notebook, {
     required bool isUndo,
+    bool fromTwoFingerGesture = false,
   }) async {
+    if (isUndo && fromTwoFingerGesture && !_canTwoFingerUndo(notebook)) {
+      return;
+    }
     final fromStack =
         isUndo ? _undoStackFor(notebook.id) : _redoStackFor(notebook.id);
     final toStack =
@@ -1381,6 +1416,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             _currentPageIndex
                 .clamp(0, math.max(0, notebook.pages.length - 1))
                 .toInt(),
+            blockTwoFingerUndo: entry.blockTwoFingerUndo,
           ),
         );
         if (toStack.length > _maxHistory) toStack.removeAt(0);
@@ -1403,7 +1439,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         // Skip orphaned page entry if that page no longer exists.
         continue;
       }
-      toStack.add(_EditorUndoEntry.page(currentPageMatch));
+      toStack.add(
+        _EditorUndoEntry.page(
+          currentPageMatch,
+          blockTwoFingerUndo: entry.blockTwoFingerUndo,
+        ),
+      );
       if (toStack.length > _maxHistory) toStack.removeAt(0);
       _clearActiveSelectionOverlaysAfterHistory(targetPage: targetPage);
       _bumpPageRepaint(targetPage.id);
@@ -1419,8 +1460,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
   }
 
-  Future<void> _undo(Notebook notebook) =>
-      _applyHistoryStep(notebook, isUndo: true);
+  Future<void> _undo(
+    Notebook notebook, {
+    bool fromTwoFingerGesture = false,
+  }) =>
+      _applyHistoryStep(
+        notebook,
+        isUndo: true,
+        fromTwoFingerGesture: fromTwoFingerGesture,
+      );
 
   Future<void> _redo(Notebook notebook) =>
       _applyHistoryStep(notebook, isUndo: false);
@@ -3071,6 +3119,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _commitPage(
       targetPage.copyWith(imageElements: [...targetPage.imageElements, pasted]),
       undoSnapshot: targetPage,
+      blockTwoFingerUndo: true,
     );
     setState(() {
       _imagePasteMenuVisible = false;
@@ -3581,6 +3630,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     await _commitPage(
       livePage.copyWith(imageElements: [...livePage.imageElements, imgEl]),
       undoSnapshot: livePage,
+      blockTwoFingerUndo: true,
     );
   }
 
@@ -4583,6 +4633,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       if (result == null || !mounted) return;
 
       final liveNb = appState.getNotebookById(notebook.id) ?? notebook;
+      _pushNotebookPagesUndo(liveNb, blockTwoFingerUndo: true);
       final int firstNewIndex = liveNb.pages.length;
       final Notebook? updatedNb = await appState.appendPages(
         notebook.id,
@@ -5897,7 +5948,27 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               ),
             );
 
+            final String trimmedTitle = (p.title ?? '').trim();
+
+            Future<void> openRenameDialog() async {
+              final String? nextTitle = await showDialog<String?>(
+                context: selectorCtx,
+                builder: (_) => _RenamePageDialog(
+                  pageIndex: origIdx,
+                  initialTitle: p.title,
+                ),
+              );
+              if (nextTitle != null) {
+                await appState.updatePageTitle(
+                  liveNotebook.id,
+                  p.id,
+                  nextTitle,
+                );
+              }
+            }
+
             return Container(
+              clipBehavior: Clip.hardEdge,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(10),
                 border: Border.all(
@@ -5911,118 +5982,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     child: Stack(
                       children: [
                         Positioned.fill(
-                          child: ClipRRect(
-                            borderRadius: const BorderRadius.vertical(
-                              top: Radius.circular(8),
-                            ),
-                            child: () {
-                              final thumbSize = PaperMetrics.pageSize(
-                                isLandscape: p.isLandscape,
-                              );
-                              return RepaintBoundary(
-                                child: FittedBox(
-                                  fit: BoxFit.contain,
-                                  child: SizedBox(
-                                    width: thumbSize.width,
-                                    height: thumbSize.height,
-                                    child: IgnorePointer(
-                                      child: Stack(
-                                        children: [
-                                          Positioned.fill(
-                                            child: (p.pdfBackgroundPath !=
-                                                        null &&
-                                                    _pdfImageCache[p
-                                                            .pdfBackgroundPath!] ==
-                                                        null)
-                                                ? ColoredBox(
-                                                    color: Colors.white,
-                                                    child: Image.file(
-                                                      File(p.pdfBackgroundPath!),
-                                                      fit: BoxFit.contain,
-                                                      cacheWidth: 260,
-                                                      filterQuality:
-                                                          FilterQuality.low,
-                                                      gaplessPlayback: true,
-                                                      errorBuilder: (
-                                                        _,
-                                                        __,
-                                                        ___,
-                                                      ) =>
-                                                          const SizedBox
-                                                              .shrink(),
-                                                    ),
-                                                  )
-                                                : CustomPaint(
-                                                    size: thumbSize,
-                                                    painter: CanvasPainter(
-                                                      page: p,
-                                                      pdfBackgroundImage:
-                                                          p.pdfBackgroundPath !=
-                                                                  null
-                                                              ? _pdfImageCache[p
-                                                                  .pdfBackgroundPath!]
-                                                              : null,
-                                                      elementImageCache:
-                                                          _elementImageCache,
-                                                      repaintVersion:
-                                                          _repaintVersion,
-                                                    ),
-                                                  ),
-                                          ),
-                                          for (final txt in p.textElements)
-                                            Positioned(
-                                              left: txt.x,
-                                              top: txt.y,
-                                              width: txt.width,
-                                              child: Text(
-                                                txt.text,
-                                                style: TextStyle(
-                                                  color: Color(txt.colorValue),
-                                                  fontSize: txt.fontSize,
-                                                ),
-                                              ),
-                                            ),
-                                          for (final st in p.stickyNotes)
-                                            Positioned(
-                                              left: st.x,
-                                              top: st.y,
-                                              width: st.isCollapsed
-                                                  ? math.min(st.width, 210.0)
-                                                  : st.width,
-                                              height: st.isCollapsed
-                                                  ? 40.0
-                                                  : st.height,
-                                              child: Container(
-                                                decoration: BoxDecoration(
-                                                  color: Color(st.colorValue),
-                                                  borderRadius:
-                                                      BorderRadius.circular(10),
-                                                  border: Border.all(
-                                                    color: Colors.black26,
-                                                  ),
-                                                ),
-                                                child: st.isCollapsed
-                                                    ? null
-                                                    : CustomPaint(
-                                                        painter:
-                                                            _StickyCanvasPainter(
-                                                          strokes: st.strokes,
-                                                          activeStrokeNotifier:
-                                                              _activeStickyStrokeNotifier,
-                                                          noteId: st.id,
-                                                          getActiveNoteId: () =>
-                                                              null,
-                                                        ),
-                                                      ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              );
-                            }(),
+                          child: PageGridThumbnail(
+                            page: p,
+                            pdfImageCache: _pdfImageCache,
+                            elementImageCache: _elementImageCache,
                           ),
                         ),
                         // Top-left corner: Selection checkbox OR Drag-to-reorder handle
@@ -6067,10 +6030,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                   borderRadius: BorderRadius.circular(10),
                                   color: cardFooterBg,
                                   child: Container(
-                                    width: 108,
-                                    height: 68,
+                                    width: 124,
+                                    height: trimmedTitle.isNotEmpty ? 76 : 64,
                                     alignment: Alignment.center,
-                                    padding: const EdgeInsets.all(8),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 6,
+                                    ),
                                     decoration: BoxDecoration(
                                       borderRadius: BorderRadius.circular(10),
                                       border: Border.all(
@@ -6078,12 +6044,31 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                         width: 2,
                                       ),
                                     ),
-                                    child: Text(
-                                      'Trang ${origIdx + 1}',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 13,
-                                      ),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Trang ${origIdx + 1}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                        if (trimmedTitle.isNotEmpty) ...[
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            trimmedTitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: mutedText,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ),
                                 ),
@@ -6137,24 +6122,65 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     ),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
-                      vertical: 6,
+                      vertical: 5,
                     ),
                     child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          'Trang ${origIdx + 1}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: (isCur || isSelected)
-                                ? FontWeight.w700
-                                : FontWeight.w500,
+                        Expanded(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: selectionMode ? null : openRenameDialog,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'Trang ${origIdx + 1}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: (isCur || isSelected)
+                                        ? FontWeight.w700
+                                        : FontWeight.w500,
+                                  ),
+                                ),
+                                if (trimmedTitle.isNotEmpty)
+                                  Text(
+                                    trimmedTitle,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: mutedText,
+                                    ),
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
-                        if (!selectionMode)
+                        if (!selectionMode) ...[
+                          const SizedBox(width: 4),
                           Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
+                              Tooltip(
+                                message: 'Đặt tên trang',
+                                child: GestureDetector(
+                                  onTap: openRenameDialog,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 2,
+                                    ),
+                                    child: Icon(
+                                      Icons.edit_outlined,
+                                      size: 15,
+                                      color: mutedText,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
                               GestureDetector(
                                 onTap: () async {
                                   Navigator.pop(ctx);
@@ -6173,7 +6199,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 ),
                               ),
                               if (liveNotebook.pages.length > 1) ...[
-                                const SizedBox(width: 6),
+                                const SizedBox(width: 4),
                                 GestureDetector(
                                   onTap: () async {
                                     _pushNotebookPagesUndo(liveNotebook);
@@ -6204,6 +6230,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                               ],
                             ],
                           ),
+                        ],
                       ],
                     ),
                   ),
@@ -6401,7 +6428,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         ),
                 ),
                 // Hint line in normal mode
-                if (!selectionMode && liveNotebook.pages.length > 1)
+                if (!selectionMode && liveNotebook.pages.length >= 1)
                   Padding(
                     padding: const EdgeInsets.only(
                       left: 16,
@@ -6411,7 +6438,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: Text(
-                        'Nhấn giữ trang bất kỳ để chọn nhiều trang • Kéo góc trái để đổi thứ tự • Chạm dấu trang ở góc phải',
+                        'Chạm tên trang hoặc biểu tượng bút để đặt tên • Nhấn giữ để chọn nhiều • Kéo góc trái để đổi thứ tự',
                         style: TextStyle(fontSize: 11.5, color: mutedText),
                       ),
                     ),
@@ -6448,7 +6475,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                           physics: const BouncingScrollPhysics(
                             parent: AlwaysScrollableScrollPhysics(),
                           ),
-                          cacheExtent: 360,
+                          addAutomaticKeepAlives: false,
+                          addRepaintBoundaries: true,
+                          addSemanticIndexes: false,
+                          cacheExtent: 180,
                           gridDelegate:
                               const SliverGridDelegateWithMaxCrossAxisExtent(
                             maxCrossAxisExtent: 170,
@@ -6464,36 +6494,34 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             final isCur = origIdx == _currentPageIndex;
                             final isSelected = selectedPageIds.contains(p.id);
 
-                            Widget tile(bool isDropHover) => RepaintBoundary(
-                                  child: InkWell(
-                                    onTap: () {
-                                      if (selectionMode) {
-                                        setModalState(() {
-                                          if (isSelected) {
-                                            selectedPageIds.remove(p.id);
-                                          } else {
-                                            selectedPageIds.add(p.id);
-                                          }
-                                        });
-                                      } else {
-                                        Navigator.pop(ctx);
-                                        _jumpToPage(origIdx);
-                                      }
-                                    },
-                                    onLongPress: () {
+                            Widget tile(bool isDropHover) => InkWell(
+                                  onTap: () {
+                                    if (selectionMode) {
                                       setModalState(() {
-                                        selectionMode = true;
-                                        selectedPageIds.add(p.id);
+                                        if (isSelected) {
+                                          selectedPageIds.remove(p.id);
+                                        } else {
+                                          selectedPageIds.add(p.id);
+                                        }
                                       });
-                                    },
-                                    borderRadius: BorderRadius.circular(10),
-                                    child: buildPageCardBody(
-                                      p: p,
-                                      origIdx: origIdx,
-                                      isCur: isCur,
-                                      isSelected: isSelected,
-                                      isDropHover: isDropHover,
-                                    ),
+                                    } else {
+                                      Navigator.pop(ctx);
+                                      _jumpToPage(origIdx);
+                                    }
+                                  },
+                                  onLongPress: () {
+                                    setModalState(() {
+                                      selectionMode = true;
+                                      selectedPageIds.add(p.id);
+                                    });
+                                  },
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: buildPageCardBody(
+                                    p: p,
+                                    origIdx: origIdx,
+                                    isCur: isCur,
+                                    isSelected: isSelected,
+                                    isDropHover: isDropHover,
                                   ),
                                 );
 
@@ -7773,10 +7801,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             _transformController.value = pre.clone();
                           }
                         }
-                        HapticFeedback.selectionClick();
                         if (maxFingers == 2) {
-                          _undo(notebook);
+                          if (_canTwoFingerUndo(notebook)) {
+                            HapticFeedback.selectionClick();
+                            _undo(notebook, fromTwoFingerGesture: true);
+                          }
                         } else {
+                          HapticFeedback.selectionClick();
                           _redo(notebook);
                         }
                       }
@@ -12842,26 +12873,107 @@ class _EditorUndoEntry {
   final NotePage? pageSnapshot;
   final List<NotePage>? notebookPagesSnapshot;
   final int? activePageIndex;
+  final bool blockTwoFingerUndo;
 
   const _EditorUndoEntry._({
     this.pageSnapshot,
     this.notebookPagesSnapshot,
     this.activePageIndex,
+    this.blockTwoFingerUndo = false,
   });
 
-  factory _EditorUndoEntry.page(NotePage snapshot) =>
-      _EditorUndoEntry._(pageSnapshot: snapshot);
+  factory _EditorUndoEntry.page(
+    NotePage snapshot, {
+    bool blockTwoFingerUndo = false,
+  }) =>
+      _EditorUndoEntry._(
+        pageSnapshot: snapshot,
+        blockTwoFingerUndo: blockTwoFingerUndo,
+      );
 
   factory _EditorUndoEntry.notebookPages(
     List<NotePage> pages,
-    int activePageIndex,
-  ) =>
+    int activePageIndex, {
+    bool blockTwoFingerUndo = false,
+  }) =>
       _EditorUndoEntry._(
         notebookPagesSnapshot: List<NotePage>.unmodifiable(pages),
         activePageIndex: activePageIndex,
+        blockTwoFingerUndo: blockTwoFingerUndo,
       );
 
   bool get isNotebookLevel => notebookPagesSnapshot != null;
+}
+
+class _RenamePageDialog extends StatefulWidget {
+  final int pageIndex;
+  final String? initialTitle;
+
+  const _RenamePageDialog({
+    required this.pageIndex,
+    this.initialTitle,
+  });
+
+  @override
+  State<_RenamePageDialog> createState() => _RenamePageDialogState();
+}
+
+class _RenamePageDialogState extends State<_RenamePageDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialTitle ?? '');
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.of(context).pop(_controller.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Đặt tên trang ${widget.pageIndex + 1}'),
+      content: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _controller,
+        builder: (_, value, __) => TextField(
+          controller: _controller,
+          autofocus: true,
+          maxLength: 80,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _submit(),
+          decoration: InputDecoration(
+            hintText: 'Nhập tên trang (để trống để xóa)...',
+            border: const OutlineInputBorder(),
+            suffixIcon: value.text.isNotEmpty
+                ? IconButton(
+                    tooltip: 'Xóa chữ',
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: _controller.clear,
+                  )
+                : null,
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
 }
 
 class _PageBackgroundPainter extends CustomPainter {

@@ -2547,6 +2547,63 @@ class AppState extends ChangeNotifier {
     onNotebookChangedForSync?.call(updated);
   }
 
+  /// Cập nhật hoặc xóa tiêu đề (tên) của một trang cụ thể trong sổ tay (lưu riêng 1 trang qua SQLite).
+  Future<void> updatePageTitle(
+    String notebookId,
+    String pageId,
+    String? title,
+  ) async {
+    final String? normalized =
+        (title == null || title.trim().isEmpty) ? null : title.trim();
+    final notebook = getNotebookById(notebookId);
+    if (notebook == null) return;
+    NotePage? existingPage;
+    for (final p in notebook.pages) {
+      if (p.id == pageId) {
+        existingPage = p;
+        break;
+      }
+    }
+    if (existingPage == null) return;
+    final String? currentNormalized =
+        (existingPage.title == null || existingPage.title!.trim().isEmpty)
+            ? null
+            : existingPage.title!.trim();
+    if (currentNormalized == normalized) return;
+
+    final now = DateTime.now();
+    NotePage? renamedPage;
+    final pages = notebook.pages.map((p) {
+      if (p.id == pageId) {
+        renamedPage = normalized == null
+            ? p.copyWith(clearTitle: true, updatedAt: now)
+            : p.copyWith(title: normalized, updatedAt: now);
+        return renamedPage!;
+      }
+      return p;
+    }).toList();
+    final targetPage = renamedPage;
+    if (targetPage == null) return;
+    final updated = notebook.copyWith(
+      pages: pages,
+      updatedAt: now,
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    if (_pendingSaveNotebooks.containsKey(notebookId)) {
+      _pendingSaveNotebooks[notebookId] = updated;
+    }
+    _pendingDirtyPageIds[notebookId]?.remove(pageId);
+    await _storage.saveSinglePage(updated, targetPage);
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
+  }
+
   Future<void> reorderPages(
     String notebookId,
     int oldIndex,
