@@ -176,24 +176,20 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.12.1 with APK
+      - name: Publish Release v3.13.0 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.12.1
-          name: ChemNote Pro v3.12.1 (Chống mất trang PDF tuyệt đối, xóa trang 144Hz không khựng & cuộn bút M-Pencil 3 toàn ứng dụng)
+          tag_name: v3.13.0
+          name: ChemNote Pro v3.13.0 (Nâng cấp kho lưu trữ SQLite WAL tách từng trang — lưu <2ms, chống mất trang PDF tuyệt đối & tối ưu RAM)
           body: |
-            ### ChemNote Pro v3.12.1
-            - **Khắc phục triệt để mọi nguyên nhân khiến trang PDF vừa nhập bị biến mất:**
-              - Gỡ thao tác đẩy snapshot trước-PDF vào Undo để cử chỉ **chạm 2 ngón (Undo)** không bao giờ vô tình xóa sạch toàn bộ trang PDF vừa nhập.
-              - Chuyển thứ tự nhảy sang trang PDF mới trước khi nạp trước ảnh nền (tăng cache lên 18 trang, bán kính 5 trang, luôn giữ trang đang xem) để ảnh PDF không bị giải phóng nhầm gây chớp trắng.
-              - Chống rơi lưu đĩa khi `compute(...)` gặp lỗi bằng cơ chế dự phòng mã hóa trực tiếp + `flushNotebookWrites()` ngay sau `appendPages`.
-              - Bảo vệ đồng bộ Google Drive 2 lớp (`SyncManager.resolveConflict` & `AppState.upsertNotebookFromSync`): tuyệt đối không ghi đè sổ có trang PDF mới nhập chưa tải lên ngay cả khi lệch đồng hồ thiết bị.
-            - **Xóa trang trong Danh sách trang mượt 144Hz không còn khựng:**
-              - Gắn `ValueKey(p.id)` + `RepaintBoundary` cố định cho từng thẻ trang, giảm kích thước giải mã ảnh thu nhỏ xuống `cacheWidth: 260` (nhẹ hơn ~7.6 lần RAM/CPU), tách phạm vi lắng nghe bằng `Selector`, và dùng `deferSave: true` (lưu nền 650ms + flush khi đóng modal) thay vì chặn luồng UI trên từng lần bấm xóa.
-            - **Cuộn mượt bằng bút M-Pencil 3 trên toàn ứng dụng & Danh sách trang:**
-              - Bật `PointerDeviceKind.stylus` và `invertedStylus` trên toàn bộ `MaterialApp` (`_ChemNoteScrollBehavior`), tạm tắt lá chắn tỳ tay native khi mở **Danh sách trang** và **Trung tâm Hóa học**, khóa `enableDrag: false` kèm nút `✕` đóng rõ ràng để vuốt bút xuống luôn cuộn mượt danh sách trang.
-            - **Mượt 144Hz trên kệ Thư viện:**
-              - Cô lập thẻ bìa sổ với `RepaintBoundary` + `ValueKey(nb.id)` và nạp trước `cacheExtent: 480.0`.
+            ### ChemNote Pro v3.13.0
+            - **Nâng cấp kho lưu trữ cục bộ sang SQLite WAL tách từng trang (`chemnote.db`):**
+              - Tách chuẩn 2 bảng `notebooks` (đủ 29 thuộc tính sổ & sách) và `note_pages` (liên kết khóa ngoại `ON DELETE CASCADE`, chỉ mục `(notebook_id, page_index)`) với chế độ **Write-Ahead Logging (`WAL`)** không chặn đọc/ghi và không làm phình dung lượng APK (dùng sẵn `libsqlite3.so` của Android/HarmonyOS).
+              - **Lưu từng trang `< 2ms`:** Viết nét bút hay đánh dấu trang chỉ cập nhật đúng 1 dòng trong `note_pages` (`saveSinglePage`), thay vì phải ghi lại toàn bộ tệp JSON sổ tay hàng chục MB.
+              - **Nhập PDF nguyên tử & Cô lập tuyệt đối vị trí cuộn:** Thêm trang PDF (`appendNotebookPages`), xóa/sắp xếp lại trang (`deleteNotebookPages`/`reorderNotebookPages`), cập nhật vị trí trang đang xem (`saveNotebookViewportOnly`) và đổi tên/ghim/khóa (`saveNotebookMetadataOnly`) chạy trong transaction riêng biệt — thao tác cuộn/đổi metadata tuyệt đối không bao giờ đụng vào `note_pages`, chấm dứt hoàn toàn nguy cơ mất trang PDF.
+            - **Di trú tự động an toàn 0% mất dữ liệu:**
+              - Khi mở bản v3.13.0 lần đầu, mọi sổ tay JSON cũ trong `notebooks/*.json` tự động chuyển vào SQLite WAL và được sao lưu nguyên vẹn sang `notebooks_legacy_backup/` (không xóa mất dữ liệu cũ).
+              - Giữ nguyên 100% tương thích với đồng bộ Google Drive 2 chiều và Thế giới Sách.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

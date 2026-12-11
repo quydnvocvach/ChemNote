@@ -138,6 +138,10 @@ class AppState extends ChangeNotifier {
   final Map<String, Timer> _pendingSaveTimers = {};
   final Map<String, Notebook> _pendingSaveNotebooks = {};
   final Set<String> _pendingSaveTriggerSync = {};
+  final Map<String, Set<String>> _pendingDirtyPageIds = {};
+  final Map<String, Set<String>> _pendingDeletedPageIds = {};
+  final Set<String> _pendingFullSaveNotebookIds = {};
+  final Set<String> _pendingViewportDirtyIds = {};
   int _libraryUiRevision = 0;
 
   int get libraryUiRevision => _libraryUiRevision;
@@ -1123,8 +1127,10 @@ class AppState extends ChangeNotifier {
 
     await _storage.saveFolders(_folders);
     for (final nb in affectedNotebooks) {
-      _cancelPendingSave(nb.id);
-      await _storage.saveNotebook(nb);
+      if (_pendingSaveNotebooks.containsKey(nb.id)) {
+        _pendingSaveNotebooks[nb.id] = nb;
+      }
+      await _storage.saveNotebookMetadataOnly(nb);
     }
     _bumpLibraryRevision();
     notifyListeners();
@@ -1276,15 +1282,13 @@ class AppState extends ChangeNotifier {
       coverColorValue: coverColorValue,
       syncStatus: SyncStatus.pendingUpload,
     );
-    await updateNotebook(updated);
+    await _updateNotebookMetadata(updated);
   }
 
   Future<void> resetBookProgress(String bookId) async {
     final book = getNotebookById(bookId);
     if (book == null) return;
-    _pendingSaveTimers.remove(bookId)?.cancel();
-    _pendingSaveNotebooks.remove(bookId);
-    _pendingSaveTriggerSync.remove(bookId);
+    _pendingViewportDirtyIds.remove(bookId);
     final updated = book.copyWith(
       lastPageIndex: 0,
       clearViewportState: true,
@@ -1295,7 +1299,10 @@ class AppState extends ChangeNotifier {
     _notebooks =
         _notebooks.map((n) => n.id == bookId ? updated : n).toList();
     _notebooks.sort(_compareByLastOpened);
-    await _storage.saveNotebook(updated);
+    if (_pendingSaveNotebooks.containsKey(bookId)) {
+      _pendingSaveNotebooks[bookId] = updated;
+    }
+    await _storage.saveNotebookMetadataOnly(updated);
     _bumpLibraryRevision();
     notifyListeners();
     onNotebookChangedForSync?.call(updated);
@@ -1390,52 +1397,80 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  bool _hasPendingPageMutations(String notebookId) {
+    return _pendingFullSaveNotebookIds.contains(notebookId) ||
+        (_pendingDirtyPageIds[notebookId]?.isNotEmpty ?? false) ||
+        (_pendingDeletedPageIds[notebookId]?.isNotEmpty ?? false);
+  }
+
   void _cancelPendingSave(String notebookId) {
     _pendingSaveTimers.remove(notebookId)?.cancel();
     _pendingSaveNotebooks.remove(notebookId);
     _pendingSaveTriggerSync.remove(notebookId);
+    _pendingDirtyPageIds.remove(notebookId);
+    _pendingDeletedPageIds.remove(notebookId);
+    _pendingFullSaveNotebookIds.remove(notebookId);
+    _pendingViewportDirtyIds.remove(notebookId);
   }
 
-  /// Nối danh sách trang mới vào cuối sổ tay một cách nguyên tử, hủy mọi bộ hẹn giờ lưu cũ
-  /// để ngăn bản ghi cũ (viewport/stroke) ghi đè làm mất các trang PDF vừa nhập.
-  Future<Notebook?> appendPages(
-    String notebookId,
-    List<NotePage> newPages,
-  ) async {
-    _cancelPendingSave(notebookId);
-    final live = getNotebookById(notebookId);
-    if (live == null || newPages.isEmpty) return live;
-
-    final now = DateTime.now();
-    final combinedRaw = <NotePage>[...live.pages, ...newPages];
-    final combinedPages = <NotePage>[
-      for (int i = 0; i < combinedRaw.length; i++)
-        combinedRaw[i].copyWith(index: i),
-    ];
-
-    final updated = live.copyWith(
-      pages: combinedPages,
-      updatedAt: now,
-      syncStatus: live.syncStatus == SyncStatus.localOnly
-          ? SyncStatus.localOnly
-          : SyncStatus.pendingUpload,
-    );
-    _notebooks =
-        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
-    _notebooks.sort(_compareByLastOpened);
-    await _storage.saveNotebook(updated);
-    await _storage.flushNotebookWrites();
-    _bumpLibraryRevision();
-    notifyListeners();
-    onNotebookChangedForSync?.call(updated);
-    return updated;
+  Future<void> _persistPendingNotebook(
+    Notebook toPersist, {
+    required bool shouldSync,
+    required Set<String> dirtyPageIds,
+    required Set<String> deletedPageIds,
+    required bool requireFullSave,
+    required bool viewportDirty,
+  }) async {
+    if (!shouldSync) {
+      await _storage.saveNotebookViewportOnly(toPersist);
+      return;
+    }
+    if (requireFullSave) {
+      await _storage.saveNotebook(toPersist);
+      return;
+    }
+    if (deletedPageIds.isNotEmpty && dirtyPageIds.isEmpty) {
+      await _storage.deleteNotebookPages(toPersist, deletedPageIds);
+      if (viewportDirty) {
+        await _storage.saveNotebookViewportOnly(toPersist);
+      }
+      return;
+    }
+    if (deletedPageIds.isEmpty &&
+        dirtyPageIds.isNotEmpty &&
+        dirtyPageIds.length <= 4) {
+      final pagesToSave = <NotePage>[];
+      for (final pid in dirtyPageIds) {
+        NotePage? found;
+        for (final p in toPersist.pages) {
+          if (p.id == pid) {
+            found = p;
+            break;
+          }
+        }
+        if (found == null) {
+          pagesToSave.clear();
+          break;
+        }
+        pagesToSave.add(found);
+      }
+      if (pagesToSave.length == dirtyPageIds.length) {
+        for (final page in pagesToSave) {
+          await _storage.saveSinglePage(toPersist, page);
+        }
+        if (viewportDirty) {
+          await _storage.saveNotebookViewportOnly(toPersist);
+        }
+        return;
+      }
+    }
+    await _storage.saveNotebook(toPersist);
   }
 
-  Future<void> updateNotebook(
+  Future<void> _updateNotebookMetadata(
     Notebook notebook, {
     bool markPendingSync = true,
   }) async {
-    _cancelPendingSave(notebook.id);
     final updated = notebook.copyWith(
       updatedAt: DateTime.now(),
       syncStatus: markPendingSync && notebook.syncStatus != SyncStatus.localOnly
@@ -1450,7 +1485,95 @@ class AppState extends ChangeNotifier {
       _notebooks = [updated, ..._notebooks];
     }
     _notebooks.sort(_compareByLastOpened);
-    await _storage.saveNotebook(updated);
+    if (_pendingSaveNotebooks.containsKey(updated.id)) {
+      _pendingSaveNotebooks[updated.id] = updated;
+    }
+    if (exists) {
+      await _storage.saveNotebookMetadataOnly(updated);
+    } else {
+      await _storage.saveNotebook(updated);
+    }
+    _bumpLibraryRevision();
+    notifyListeners();
+    if (markPendingSync) {
+      onNotebookChangedForSync?.call(updated);
+    }
+  }
+
+  /// Nối danh sách trang mới vào cuối sổ tay một cách nguyên tử, hủy mọi bộ hẹn giờ lưu cũ
+  /// để ngăn bản ghi cũ (viewport/stroke) ghi đè làm mất các trang PDF vừa nhập.
+  Future<Notebook?> appendPages(
+    String notebookId,
+    List<NotePage> newPages,
+  ) async {
+    final hadPendingPages = _hasPendingPageMutations(notebookId);
+    _cancelPendingSave(notebookId);
+    final live = getNotebookById(notebookId);
+    if (live == null || newPages.isEmpty) return live;
+
+    final now = DateTime.now();
+    final startIndex = live.pages.length;
+    final normalizedNewPages = <NotePage>[
+      for (int i = 0; i < newPages.length; i++)
+        newPages[i].copyWith(index: startIndex + i),
+    ];
+    final combinedPages = <NotePage>[...live.pages, ...normalizedNewPages];
+
+    final updated = live.copyWith(
+      pages: combinedPages,
+      updatedAt: now,
+      syncStatus: live.syncStatus == SyncStatus.localOnly
+          ? SyncStatus.localOnly
+          : SyncStatus.pendingUpload,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    if (hadPendingPages) {
+      await _storage.saveNotebook(updated);
+    } else {
+      await _storage.appendNotebookPages(updated, normalizedNewPages);
+    }
+    await _storage.flushNotebookWrites();
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
+    return updated;
+  }
+
+  Future<void> updateNotebook(
+    Notebook notebook, {
+    bool markPendingSync = true,
+  }) async {
+    final existing = getNotebookById(notebook.id);
+    final bool metadataOnly = existing != null &&
+        identical(existing.pages, notebook.pages) &&
+        !_hasPendingPageMutations(notebook.id);
+    if (!metadataOnly) {
+      _cancelPendingSave(notebook.id);
+    }
+    final updated = notebook.copyWith(
+      updatedAt: DateTime.now(),
+      syncStatus: markPendingSync && notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    final exists = existing != null;
+    if (exists) {
+      _notebooks =
+          _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    } else {
+      _notebooks = [updated, ..._notebooks];
+    }
+    _notebooks.sort(_compareByLastOpened);
+    if (metadataOnly) {
+      if (_pendingSaveNotebooks.containsKey(updated.id)) {
+        _pendingSaveNotebooks[updated.id] = updated;
+      }
+      await _storage.saveNotebookMetadataOnly(updated);
+    } else {
+      await _storage.saveNotebook(updated);
+    }
     _bumpLibraryRevision();
     notifyListeners();
     if (markPendingSync) {
@@ -1477,6 +1600,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
     if (deferredSave) {
+      _pendingViewportDirtyIds.add(notebookId);
       final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
       _scheduleDebouncedNotebookSave(
         updated,
@@ -1485,12 +1609,11 @@ class AppState extends ChangeNotifier {
       );
       return;
     }
-    final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
-    _cancelPendingSave(notebookId);
-    await _storage.saveNotebook(updated);
-    if (hadEditSync) {
-      onNotebookChangedForSync?.call(updated);
+    if (_pendingSaveNotebooks.containsKey(notebookId)) {
+      _pendingSaveNotebooks[notebookId] = _pendingSaveNotebooks[notebookId]!
+          .copyWith(lastOpenedAt: updated.lastOpenedAt);
     }
+    await _storage.saveNotebookViewportOnly(updated);
   }
 
   /// Lưu lại đúng vị trí trang & cuộn/zoom cuối cùng của sổ tay (chỉ lưu cục bộ,
@@ -1538,17 +1661,31 @@ class AppState extends ChangeNotifier {
     }
     if (flushImmediately) {
       if (!_pendingSaveTimers.containsKey(notebookId)) {
-        await _storage.saveNotebook(updated);
+        await _storage.saveNotebookViewportOnly(updated);
       } else {
         final bool hadEditSync = _pendingSaveTriggerSync.contains(notebookId);
+        final dirtyPageIds =
+            Set<String>.from(_pendingDirtyPageIds[notebookId] ?? const {});
+        final deletedPageIds =
+            Set<String>.from(_pendingDeletedPageIds[notebookId] ?? const {});
+        final requireFullSave =
+            _pendingFullSaveNotebookIds.contains(notebookId);
         _cancelPendingSave(notebookId);
-        await _storage.saveNotebook(updated);
+        await _persistPendingNotebook(
+          updated,
+          shouldSync: hadEditSync,
+          dirtyPageIds: dirtyPageIds,
+          deletedPageIds: deletedPageIds,
+          requireFullSave: requireFullSave,
+          viewportDirty: true,
+        );
         if (hadEditSync) {
           onNotebookChangedForSync?.call(updated);
         }
       }
       return;
     }
+    _pendingViewportDirtyIds.add(notebookId);
     final bool hasEditSync = _pendingSaveTriggerSync.contains(notebookId);
     _scheduleDebouncedNotebookSave(
       updated,
@@ -1563,9 +1700,7 @@ class AppState extends ChangeNotifier {
   }) async {
     final deletedNotebook = getNotebookById(notebookId);
     _openNotebookIds.remove(notebookId);
-    _pendingSaveTimers.remove(notebookId)?.cancel();
-    _pendingSaveNotebooks.remove(notebookId);
-    _pendingSaveTriggerSync.remove(notebookId);
+    _cancelPendingSave(notebookId);
     _notebooks = _notebooks.where((n) => n.id != notebookId).toList();
     await _storage.deleteNotebookFile(notebookId);
     await _storage.deleteBookContent(notebookId);
@@ -1590,7 +1725,7 @@ class AppState extends ChangeNotifier {
   Future<void> toggleFavorite(String notebookId) async {
     final nb = getNotebookById(notebookId);
     if (nb == null) return;
-    await updateNotebook(nb.copyWith(isFavorite: !nb.isFavorite));
+    await _updateNotebookMetadata(nb.copyWith(isFavorite: !nb.isFavorite));
   }
 
   Future<void> setNotebookLock(
@@ -1606,14 +1741,14 @@ class AppState extends ChangeNotifier {
     final updated = isLocked
         ? nb.copyWith(isLocked: true, pinCode: hashedPin)
         : nb.copyWith(isLocked: false, clearPinCode: true);
-    await updateNotebook(updated);
+    await _updateNotebookMetadata(updated);
   }
 
   Future<void> moveToTrash(String notebookId) async {
     final nb = getNotebookById(notebookId);
     if (nb == null) return;
     _openNotebookIds.remove(notebookId);
-    await updateNotebook(
+    await _updateNotebookMetadata(
       nb.copyWith(isTrashed: true, trashedAt: DateTime.now()),
     );
   }
@@ -1621,7 +1756,7 @@ class AppState extends ChangeNotifier {
   Future<void> restoreFromTrash(String notebookId) async {
     final nb = getNotebookById(notebookId);
     if (nb == null) return;
-    await updateNotebook(
+    await _updateNotebookMetadata(
       nb.copyWith(isTrashed: false, clearTrashedAt: true),
     );
   }
@@ -1647,7 +1782,7 @@ class AppState extends ChangeNotifier {
     final updated = targetFolderId == null
         ? notebook.copyWith(clearFolderId: true)
         : notebook.copyWith(folderId: targetFolderId);
-    await updateNotebook(updated);
+    await _updateNotebookMetadata(updated);
   }
 
   Future<List<Notebook>> duplicateNotebooks(Iterable<String> notebookIds) async {
@@ -1729,8 +1864,10 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
-      _cancelPendingSave(nb.id);
-      await _storage.saveNotebook(nb);
+      if (_pendingSaveNotebooks.containsKey(nb.id)) {
+        _pendingSaveNotebooks[nb.id] = nb;
+      }
+      await _storage.saveNotebookMetadataOnly(nb);
     }
     _bumpLibraryRevision();
     notifyListeners();
@@ -1770,8 +1907,10 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
-      _cancelPendingSave(nb.id);
-      await _storage.saveNotebook(nb);
+      if (_pendingSaveNotebooks.containsKey(nb.id)) {
+        _pendingSaveNotebooks[nb.id] = nb;
+      }
+      await _storage.saveNotebookMetadataOnly(nb);
     }
     _bumpLibraryRevision();
     notifyListeners();
@@ -1804,8 +1943,10 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
-      _cancelPendingSave(nb.id);
-      await _storage.saveNotebook(nb);
+      if (_pendingSaveNotebooks.containsKey(nb.id)) {
+        _pendingSaveNotebooks[nb.id] = nb;
+      }
+      await _storage.saveNotebookMetadataOnly(nb);
     }
     _bumpLibraryRevision();
     notifyListeners();
@@ -1835,8 +1976,10 @@ class AppState extends ChangeNotifier {
     if (updatedList.isEmpty) return;
     _notebooks.sort(_compareByLastOpened);
     for (final nb in updatedList) {
-      _cancelPendingSave(nb.id);
-      await _storage.saveNotebook(nb);
+      if (_pendingSaveNotebooks.containsKey(nb.id)) {
+        _pendingSaveNotebooks[nb.id] = nb;
+      }
+      await _storage.saveNotebookMetadataOnly(nb);
     }
     _bumpLibraryRevision();
     notifyListeners();
@@ -1870,9 +2013,7 @@ class AppState extends ChangeNotifier {
         existing.pages.length > remoteNotebook.pages.length) {
       return;
     }
-    _pendingSaveTimers.remove(remoteNotebook.id)?.cancel();
-    _pendingSaveNotebooks.remove(remoteNotebook.id);
-    _pendingSaveTriggerSync.remove(remoteNotebook.id);
+    _cancelPendingSave(remoteNotebook.id);
 
     final synced = remoteNotebook.copyWith(
       syncStatus: SyncStatus.synced,
@@ -1917,7 +2058,7 @@ class AppState extends ChangeNotifier {
     if (_pendingSaveNotebooks.containsKey(notebookId)) {
       _pendingSaveNotebooks[notebookId] = updated;
     }
-    await _storage.saveNotebook(updated);
+    await _storage.saveNotebookMetadataOnly(updated);
     _bumpLibraryRevision();
     notifyListeners();
   }
@@ -1973,6 +2114,7 @@ class AppState extends ChangeNotifier {
       _notebooks.sort(_compareByLastOpened);
       _bumpLibraryRevision();
       notifyListeners();
+      _pendingFullSaveNotebookIds.add(updatedNotebook.id);
       _scheduleDebouncedNotebookSave(
         updatedNotebook,
         delay: const Duration(milliseconds: 500),
@@ -2023,6 +2165,9 @@ class AppState extends ChangeNotifier {
     if (notify) {
       notifyListeners();
     }
+    _pendingDirtyPageIds
+        .putIfAbsent(updated.id, () => <String>{})
+        .add(updatedPage.id);
     _scheduleDebouncedNotebookSave(updated);
   }
 
@@ -2056,6 +2201,13 @@ class AppState extends ChangeNotifier {
         _pendingSaveTimers.remove(notebook.id);
         final pending = _pendingSaveNotebooks.remove(notebook.id);
         final shouldSync = _pendingSaveTriggerSync.remove(notebook.id);
+        final dirtyPageIds = _pendingDirtyPageIds.remove(notebook.id) ??
+            const <String>{};
+        final deletedPageIds = _pendingDeletedPageIds.remove(notebook.id) ??
+            const <String>{};
+        final requireFullSave =
+            _pendingFullSaveNotebookIds.remove(notebook.id);
+        final viewportDirty = _pendingViewportDirtyIds.remove(notebook.id);
         if (pending != null) {
           final live = getNotebookById(pending.id);
           if (live == null) return;
@@ -2077,7 +2229,16 @@ class AppState extends ChangeNotifier {
                 ? live
                 : pending;
           }
-          unawaited(_storage.saveNotebook(toPersist));
+          unawaited(
+            _persistPendingNotebook(
+              toPersist,
+              shouldSync: shouldSync,
+              dirtyPageIds: dirtyPageIds,
+              deletedPageIds: deletedPageIds,
+              requireFullSave: requireFullSave,
+              viewportDirty: viewportDirty,
+            ),
+          );
           if (shouldSync) {
             onNotebookChangedForSync?.call(toPersist);
           }
@@ -2095,6 +2256,10 @@ class AppState extends ChangeNotifier {
       _pendingSaveTimers.clear();
       if (_pendingSaveNotebooks.isEmpty) {
         _pendingSaveTriggerSync.clear();
+        _pendingDirtyPageIds.clear();
+        _pendingDeletedPageIds.clear();
+        _pendingFullSaveNotebookIds.clear();
+        _pendingViewportDirtyIds.clear();
         await _storage.flushNotebookWrites();
         await _storage.flushSidecarWrites();
         return;
@@ -2103,6 +2268,15 @@ class AppState extends ChangeNotifier {
       _pendingSaveNotebooks.clear();
       final syncIds = Set<String>.from(_pendingSaveTriggerSync);
       _pendingSaveTriggerSync.clear();
+      final dirtyByNotebook = Map<String, Set<String>>.from(_pendingDirtyPageIds);
+      _pendingDirtyPageIds.clear();
+      final deletedByNotebook =
+          Map<String, Set<String>>.from(_pendingDeletedPageIds);
+      _pendingDeletedPageIds.clear();
+      final fullSaveIds = Set<String>.from(_pendingFullSaveNotebookIds);
+      _pendingFullSaveNotebookIds.clear();
+      final viewportDirtyIds = Set<String>.from(_pendingViewportDirtyIds);
+      _pendingViewportDirtyIds.clear();
       for (final nb in batch) {
         final live = getNotebookById(nb.id);
         if (live == null) continue;
@@ -2120,7 +2294,14 @@ class AppState extends ChangeNotifier {
                 bookTotalPages: nb.bookTotalPages ?? live.bookTotalPages,
                 lastOpenedAt: nb.lastOpenedAt ?? live.lastOpenedAt,
               );
-        await _storage.saveNotebook(toPersist);
+        await _persistPendingNotebook(
+          toPersist,
+          shouldSync: isSyncEdit,
+          dirtyPageIds: dirtyByNotebook[nb.id] ?? const <String>{},
+          deletedPageIds: deletedByNotebook[nb.id] ?? const <String>{},
+          requireFullSave: fullSaveIds.contains(nb.id),
+          viewportDirty: viewportDirtyIds.contains(nb.id),
+        );
         if (isSyncEdit) {
           onNotebookChangedForSync?.call(toPersist);
         }
@@ -2136,26 +2317,48 @@ class AppState extends ChangeNotifier {
       return;
     }
     final editedIds = Set<String>.from(_pendingSaveTriggerSync);
-    final batch = <Notebook>[];
+    final batch = <({
+      Notebook notebook,
+      Set<String> dirtyPageIds,
+      Set<String> deletedPageIds,
+      bool requireFullSave,
+      bool viewportDirty,
+    })>[];
     for (final id in editedIds) {
       _pendingSaveTimers.remove(id)?.cancel();
       _pendingSaveTriggerSync.remove(id);
       final pending = _pendingSaveNotebooks.remove(id);
+      final dirtyPageIds = _pendingDirtyPageIds.remove(id) ?? const <String>{};
+      final deletedPageIds =
+          _pendingDeletedPageIds.remove(id) ?? const <String>{};
+      final requireFullSave = _pendingFullSaveNotebookIds.remove(id);
+      final viewportDirty = _pendingViewportDirtyIds.remove(id);
       if (pending != null) {
         final live = getNotebookById(id);
         if (live != null) {
-          batch.add(
-            live.updatedAt.isAfter(pending.updatedAt) ||
+          batch.add((
+            notebook: live.updatedAt.isAfter(pending.updatedAt) ||
                     live.pages.length > pending.pages.length
                 ? live
                 : pending,
-          );
+            dirtyPageIds: dirtyPageIds,
+            deletedPageIds: deletedPageIds,
+            requireFullSave: requireFullSave,
+            viewportDirty: viewportDirty,
+          ));
         }
       }
     }
-    for (final nb in batch) {
-      await _storage.saveNotebook(nb);
-      onNotebookChangedForSync?.call(nb);
+    for (final entry in batch) {
+      await _persistPendingNotebook(
+        entry.notebook,
+        shouldSync: true,
+        dirtyPageIds: entry.dirtyPageIds,
+        deletedPageIds: entry.deletedPageIds,
+        requireFullSave: entry.requireFullSave,
+        viewportDirty: entry.viewportDirty,
+      );
+      onNotebookChangedForSync?.call(entry.notebook);
     }
     await _storage.flushNotebookWrites();
     await _storage.flushSidecarWrites();
@@ -2169,6 +2372,10 @@ class AppState extends ChangeNotifier {
     _pendingSaveTimers.clear();
     _pendingSaveNotebooks.clear();
     _pendingSaveTriggerSync.clear();
+    _pendingDirtyPageIds.clear();
+    _pendingDeletedPageIds.clear();
+    _pendingFullSaveNotebookIds.clear();
+    _pendingViewportDirtyIds.clear();
     super.dispose();
   }
 
@@ -2184,10 +2391,6 @@ class AppState extends ChangeNotifier {
     final reindexed = [
       for (int i = 0; i < remaining.length; i++) remaining[i].copyWith(index: i)
     ];
-    if (!deferSave) {
-      await updateNotebook(notebook.copyWith(pages: reindexed));
-      return;
-    }
     final updated = notebook.copyWith(
       pages: reindexed,
       updatedAt: DateTime.now(),
@@ -2195,10 +2398,30 @@ class AppState extends ChangeNotifier {
           ? SyncStatus.pendingUpload
           : notebook.syncStatus,
     );
+    if (!deferSave) {
+      final hadPendingPages = _hasPendingPageMutations(notebookId);
+      _cancelPendingSave(notebookId);
+      _notebooks =
+          _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+      _notebooks.sort(_compareByLastOpened);
+      if (hadPendingPages) {
+        await _storage.saveNotebook(updated);
+      } else {
+        await _storage.deleteNotebookPages(updated, <String>{pageId});
+      }
+      _bumpLibraryRevision();
+      notifyListeners();
+      onNotebookChangedForSync?.call(updated);
+      return;
+    }
     _notebooks =
         _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
     _bumpLibraryRevision();
     notifyListeners();
+    _pendingDirtyPageIds[notebookId]?.remove(pageId);
+    _pendingDeletedPageIds
+        .putIfAbsent(notebookId, () => <String>{})
+        .add(pageId);
     _scheduleDebouncedNotebookSave(
       updated,
       delay: const Duration(milliseconds: 650),
@@ -2216,7 +2439,8 @@ class AppState extends ChangeNotifier {
     final notebook = getNotebookById(notebookId);
     if (notebook == null) return;
     final targetIdx = (insertIndex ?? notebook.pages.length)
-        .clamp(0, notebook.pages.length);
+        .clamp(0, notebook.pages.length)
+        .toInt();
     final updatedList = [...notebook.pages]..insertAll(targetIdx, newPages);
     final reindexed = [
       for (int i = 0; i < updatedList.length; i++)
@@ -2240,13 +2464,14 @@ class AppState extends ChangeNotifier {
       remaining = [notebook.pages.first];
     }
     if (remaining.length == notebook.pages.length) return;
+    final remainingIds = remaining.map((p) => p.id).toSet();
+    final deletedIds = notebook.pages
+        .where((p) => !remainingIds.contains(p.id))
+        .map((p) => p.id)
+        .toSet();
     final reindexed = [
       for (int i = 0; i < remaining.length; i++) remaining[i].copyWith(index: i)
     ];
-    if (!deferSave) {
-      await updateNotebook(notebook.copyWith(pages: reindexed));
-      return;
-    }
     final updated = notebook.copyWith(
       pages: reindexed,
       updatedAt: DateTime.now(),
@@ -2254,10 +2479,30 @@ class AppState extends ChangeNotifier {
           ? SyncStatus.pendingUpload
           : notebook.syncStatus,
     );
+    if (!deferSave) {
+      final hadPendingPages = _hasPendingPageMutations(notebookId);
+      _cancelPendingSave(notebookId);
+      _notebooks =
+          _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+      _notebooks.sort(_compareByLastOpened);
+      if (hadPendingPages) {
+        await _storage.saveNotebook(updated);
+      } else {
+        await _storage.deleteNotebookPages(updated, deletedIds);
+      }
+      _bumpLibraryRevision();
+      notifyListeners();
+      onNotebookChangedForSync?.call(updated);
+      return;
+    }
     _notebooks =
         _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
     _bumpLibraryRevision();
     notifyListeners();
+    _pendingDirtyPageIds[notebookId]?.removeAll(deletedIds);
+    _pendingDeletedPageIds
+        .putIfAbsent(notebookId, () => <String>{})
+        .addAll(deletedIds);
     _scheduleDebouncedNotebookSave(
       updated,
       delay: const Duration(milliseconds: 650),
@@ -2268,16 +2513,38 @@ class AppState extends ChangeNotifier {
   Future<void> toggleBookmark(String notebookId, String pageId) async {
     final notebook = getNotebookById(notebookId);
     if (notebook == null) return;
+    final now = DateTime.now();
+    NotePage? toggledPage;
     final pages = notebook.pages.map((p) {
       if (p.id == pageId) {
-        return p.copyWith(
+        toggledPage = p.copyWith(
           isBookmarked: !p.isBookmarked,
-          updatedAt: DateTime.now(),
+          updatedAt: now,
         );
+        return toggledPage!;
       }
       return p;
     }).toList();
-    await updateNotebook(notebook.copyWith(pages: pages));
+    final targetPage = toggledPage;
+    if (targetPage == null) return;
+    final updated = notebook.copyWith(
+      pages: pages,
+      updatedAt: now,
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    if (_pendingSaveNotebooks.containsKey(notebookId)) {
+      _pendingSaveNotebooks[notebookId] = updated;
+    }
+    _pendingDirtyPageIds[notebookId]?.remove(pageId);
+    await _storage.saveSinglePage(updated, targetPage);
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
   }
 
   Future<void> reorderPages(
@@ -2299,7 +2566,26 @@ class AppState extends ChangeNotifier {
     final reindexed = [
       for (int i = 0; i < list.length; i++) list[i].copyWith(index: i)
     ];
-    await updateNotebook(notebook.copyWith(pages: reindexed));
+    final hadPendingPages = _hasPendingPageMutations(notebookId);
+    _cancelPendingSave(notebookId);
+    final updated = notebook.copyWith(
+      pages: reindexed,
+      updatedAt: DateTime.now(),
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _notebooks.sort(_compareByLastOpened);
+    if (hadPendingPages) {
+      await _storage.saveNotebook(updated);
+    } else {
+      await _storage.reorderNotebookPages(updated);
+    }
+    _bumpLibraryRevision();
+    notifyListeners();
+    onNotebookChangedForSync?.call(updated);
   }
 
   /// Khôi phục nguyên vẹn danh sách trang của sổ tay (dùng cho Hoàn tác / Làm lại cấp trang).

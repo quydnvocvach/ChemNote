@@ -4,12 +4,16 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseFactory;
 import 'package:uuid/uuid.dart';
 
 import '../models/drawing_elements.dart';
 import '../models/folder.dart';
+import '../models/note_page.dart';
 import '../models/notebook.dart';
+import 'sqlite_notebook_store.dart';
 
 String _serializeNotebookToJson(Notebook notebook) =>
     jsonEncode(notebook.toJson());
@@ -30,16 +34,138 @@ Notebook? _decodeNotebookFromJsonString(String raw) {
 class LocalStorageService {
   final Directory? _overrideBaseDir;
   final Uuid _uuid;
+  final DatabaseFactory? _sqliteDatabaseFactory;
+  final bool _enableSqlite;
+  SqliteNotebookStore? _sqliteStore;
+  bool _sqliteUnavailable = false;
+  bool _legacyMigrationChecked = false;
   final Map<String, Future<void>> _notebookWriteChains = {};
-  final Map<String, Notebook> _latestPendingNotebookWrites = {};
+  final Map<String, int> _latestFullSaveSeq = {};
   final Map<String, Future<void>> _sidecarWriteChains = {};
+  int _notebookWriteSeq = 0;
   int _tmpWriteSeq = 0;
 
   LocalStorageService({
     Directory? baseDirectory,
     Uuid? uuid,
+    DatabaseFactory? sqliteDatabaseFactory,
+    bool enableSqlite = true,
   })  : _overrideBaseDir = baseDirectory,
-        _uuid = uuid ?? const Uuid();
+        _uuid = uuid ?? const Uuid(),
+        _sqliteDatabaseFactory = sqliteDatabaseFactory,
+        _enableSqlite = enableSqlite {
+    if (_overrideBaseDir != null && _shouldUseSqlite) {
+      final dbPath =
+          '${_overrideBaseDir.path}${Platform.pathSeparator}chemnote${Platform.pathSeparator}chemnote.db';
+      _sqliteStore = SqliteNotebookStore(
+        dbPath: dbPath,
+        databaseFactoryOverride: _sqliteDatabaseFactory,
+      );
+    }
+  }
+
+  bool get _shouldUseSqlite =>
+      _enableSqlite &&
+      !_sqliteUnavailable &&
+      !kIsWeb &&
+      (_sqliteDatabaseFactory != null || Platform.isAndroid || Platform.isIOS);
+
+  bool get isUsingSqlite => _shouldUseSqlite;
+  SqliteNotebookStore? get sqliteStore => _sqliteStore;
+
+  Future<SqliteNotebookStore?> _getSqliteStore() async {
+    if (!_shouldUseSqlite) return null;
+    try {
+      var store = _sqliteStore;
+      if (store == null) {
+        final root = await getRootDirectory();
+        final dbPath = '${root.path}${Platform.pathSeparator}chemnote.db';
+        store = SqliteNotebookStore(
+          dbPath: dbPath,
+          databaseFactoryOverride: _sqliteDatabaseFactory,
+        );
+        _sqliteStore = store;
+      }
+      await store.open();
+      return store;
+    } on MissingPluginException {
+      _sqliteUnavailable = true;
+      _sqliteStore = null;
+      return null;
+    } on StateError {
+      _sqliteUnavailable = true;
+      _sqliteStore = null;
+      return null;
+    } catch (_) {
+      _sqliteUnavailable = true;
+      _sqliteStore = null;
+      return null;
+    }
+  }
+
+  /// Di chuyển an toàn một lần duy nhất các tệp JSON sổ tay cũ (`notebooks/*.json`) vào SQLite
+  /// và sao lưu bản gốc sang `notebooks_legacy_backup/` (tuyệt đối không xóa vĩnh viễn).
+  Future<void> _migrateLegacyJsonNotebooksIfNeeded(
+    SqliteNotebookStore store,
+  ) async {
+    try {
+      final root = await getRootDirectory();
+      final legacyDir = Directory('${root.path}${Platform.pathSeparator}notebooks');
+      if (!await legacyDir.exists()) return;
+      final entities = await legacyDir.list().toList();
+      final files = entities
+          .whereType<File>()
+          .where(
+            (f) => f.path.endsWith('.json') && !f.path.contains('.tmp.'),
+          )
+          .toList();
+      if (files.isEmpty) return;
+
+      final existingIds = await store.listNotebookIds();
+      Directory? backupDir;
+
+      for (final file in files) {
+        try {
+          final raw = await file.readAsString();
+          if (raw.trim().isEmpty) continue;
+          final nb = raw.length > 48 * 1024
+              ? await compute(_decodeNotebookFromJsonString, raw)
+              : _decodeNotebookFromJsonString(raw);
+          if (nb == null) continue;
+          if (!existingIds.contains(nb.id)) {
+            await store.upsertFullNotebook(nb);
+            existingIds.add(nb.id);
+          }
+          backupDir ??= await _getSubdirectory('notebooks_legacy_backup');
+          final fileName = file.uri.pathSegments.isNotEmpty
+              ? file.uri.pathSegments.last
+              : '${nb.id}.json';
+          final backupPath =
+              '${backupDir.path}${Platform.pathSeparator}$fileName';
+          try {
+            await file.rename(backupPath);
+          } catch (_) {
+            await file.copy(backupPath);
+            if (await file.exists()) {
+              await file.delete();
+            }
+          }
+        } catch (_) {
+          // Giữ nguyên tệp gốc nếu giải mã/di chuyển gặp lỗi để không bao giờ mất dữ liệu.
+        }
+      }
+    } catch (_) {
+      // Bỏ qua an toàn nếu thư mục chưa tồn tại.
+    }
+  }
+
+  Future<void> close() async {
+    await flushSidecarWrites();
+    final store = _sqliteStore;
+    if (store != null) {
+      await store.close();
+    }
+  }
 
   Future<void> _enqueueSidecarWrite(
     String key,
@@ -454,12 +580,28 @@ class LocalStorageService {
   }
 
   Future<List<Notebook>> loadNotebooks() async {
+    final store = await _getSqliteStore();
+    if (store != null) {
+      try {
+        if (!_legacyMigrationChecked) {
+          await _migrateLegacyJsonNotebooksIfNeeded(store);
+          _legacyMigrationChecked = true;
+        }
+        return await store.loadAllNotebooks();
+      } catch (_) {
+        // Fallback sang đọc JSON nếu SQLite gặp lỗi bất ngờ.
+      }
+    }
+    return _loadNotebooksFromJsonFiles();
+  }
+
+  Future<List<Notebook>> _loadNotebooksFromJsonFiles() async {
     try {
       final dir = await _getSubdirectory('notebooks');
       final entities = await dir.list().toList();
       final files = entities
           .whereType<File>()
-          .where((f) => f.path.endsWith('.json'))
+          .where((f) => f.path.endsWith('.json') && !f.path.contains('.tmp.'))
           .toList();
       final notebooks = <Notebook>[];
       const int batchSize = 6;
@@ -496,31 +638,148 @@ class LocalStorageService {
     }
   }
 
+  Future<void> _writeNotebookJsonFile(Notebook notebook) async {
+    final file = await _getNotebookFile(notebook.id);
+    int totalStrokes = 0;
+    for (final page in notebook.pages) {
+      totalStrokes += page.strokes.length;
+    }
+    final String encoded;
+    if (notebook.pages.length <= 2 && totalStrokes < 60) {
+      encoded = _serializeNotebookToJson(notebook);
+    } else {
+      String? isolateEncoded;
+      try {
+        isolateEncoded = await compute(_serializeNotebookToJson, notebook);
+      } catch (_) {
+        // Dự phòng mã hóa trực tiếp nếu compute/isolate lỗi, tuyệt đối không làm mất bản lưu sổ tay.
+        isolateEncoded = null;
+      }
+      encoded = isolateEncoded ?? _serializeNotebookToJson(notebook);
+    }
+    await _atomicWriteString(file, encoded, flush: true);
+  }
+
   Future<void> saveNotebook(Notebook notebook) {
-    _latestPendingNotebookWrites[notebook.id] = notebook;
+    final opSeq = ++_notebookWriteSeq;
+    _latestFullSaveSeq[notebook.id] = opSeq;
     return _enqueueNotebookWrite(notebook.id, () async {
       try {
-        final latest = _latestPendingNotebookWrites.remove(notebook.id);
-        if (latest == null) return;
-        final file = await _getNotebookFile(latest.id);
-        int totalStrokes = 0;
-        for (final page in latest.pages) {
-          totalStrokes += page.strokes.length;
+        final latestSeq = _latestFullSaveSeq[notebook.id];
+        if (latestSeq != null && latestSeq != opSeq) return;
+        if (latestSeq == opSeq) {
+          _latestFullSaveSeq.remove(notebook.id);
         }
-        final String encoded;
-        if (latest.pages.length <= 2 && totalStrokes < 60) {
-          encoded = _serializeNotebookToJson(latest);
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.upsertFullNotebook(notebook);
         } else {
-          String? isolateEncoded;
-          try {
-            isolateEncoded = await compute(_serializeNotebookToJson, latest);
-          } catch (_) {
-            // Dự phòng mã hóa trực tiếp nếu compute/isolate lỗi, tuyệt đối không làm mất bản lưu sổ tay.
-            isolateEncoded = null;
-          }
-          encoded = isolateEncoded ?? _serializeNotebookToJson(latest);
+          await _writeNotebookJsonFile(notebook);
         }
-        await _atomicWriteString(file, encoded, flush: true);
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> saveSinglePage(Notebook updatedNotebook, NotePage page) {
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.saveSinglePage(updatedNotebook, page);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> appendNotebookPages(
+    Notebook updatedNotebook,
+    List<NotePage> appendedPages,
+  ) {
+    if (appendedPages.isEmpty) return Future<void>.value();
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.appendPages(updatedNotebook, appendedPages);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> deleteNotebookPages(
+    Notebook updatedNotebook,
+    Set<String> deletedPageIds,
+  ) {
+    if (deletedPageIds.isEmpty) return Future<void>.value();
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.deletePages(updatedNotebook, deletedPageIds);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> reorderNotebookPages(Notebook updatedNotebook) {
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.reorderPages(updatedNotebook);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> saveNotebookViewportOnly(Notebook updatedNotebook) {
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.updateNotebookViewportOnly(updatedNotebook);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+      } catch (_) {
+        // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
+      }
+    });
+  }
+
+  Future<void> saveNotebookMetadataOnly(Notebook updatedNotebook) {
+    _latestFullSaveSeq.remove(updatedNotebook.id);
+    return _enqueueNotebookWrite(updatedNotebook.id, () async {
+      try {
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.updateNotebookMetadataOnly(updatedNotebook);
+        } else {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -534,10 +793,17 @@ class LocalStorageService {
   }
 
   Future<void> deleteNotebookFile(String notebookId) {
-    _latestPendingNotebookWrites.remove(notebookId);
+    final opSeq = ++_notebookWriteSeq;
+    _latestFullSaveSeq[notebookId] = opSeq;
     return _enqueueNotebookWrite(notebookId, () async {
       try {
-        _latestPendingNotebookWrites.remove(notebookId);
+        if (_latestFullSaveSeq[notebookId] == opSeq) {
+          _latestFullSaveSeq.remove(notebookId);
+        }
+        final store = await _getSqliteStore();
+        if (store != null) {
+          await store.deleteNotebook(notebookId);
+        }
         final file = await _getNotebookFile(notebookId);
         if (await file.exists()) {
           await file.delete();
