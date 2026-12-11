@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -5,6 +7,19 @@ import 'core/providers/app_state.dart';
 import 'core/theme/app_theme.dart';
 import 'features/library/library_screen.dart';
 import 'features/sync/sync_manager.dart';
+
+class _ChemNoteScrollBehavior extends MaterialScrollBehavior {
+  const _ChemNoteScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+        PointerDeviceKind.touch,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.invertedStylus,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+      };
+}
 
 class ChemNoteApp extends StatefulWidget {
   final AppState? appState;
@@ -83,6 +98,7 @@ class _ChemNoteAppState extends State<ChemNoteApp> with WidgetsBindingObserver {
           return MaterialApp(
             title: 'ChemNote',
             debugShowCheckedModeBanner: false,
+            scrollBehavior: const _ChemNoteScrollBehavior(),
             theme: _lightTheme,
             darkTheme: _darkTheme,
             themeMode: themeMode,

@@ -503,7 +503,23 @@ class LocalStorageService {
         final latest = _latestPendingNotebookWrites.remove(notebook.id);
         if (latest == null) return;
         final file = await _getNotebookFile(latest.id);
-        final encoded = await compute(_serializeNotebookToJson, latest);
+        int totalStrokes = 0;
+        for (final page in latest.pages) {
+          totalStrokes += page.strokes.length;
+        }
+        final String encoded;
+        if (latest.pages.length <= 2 && totalStrokes < 60) {
+          encoded = _serializeNotebookToJson(latest);
+        } else {
+          String? isolateEncoded;
+          try {
+            isolateEncoded = await compute(_serializeNotebookToJson, latest);
+          } catch (_) {
+            // Dự phòng mã hóa trực tiếp nếu compute/isolate lỗi, tuyệt đối không làm mất bản lưu sổ tay.
+            isolateEncoded = null;
+          }
+          encoded = isolateEncoded ?? _serializeNotebookToJson(latest);
+        }
         await _atomicWriteString(file, encoded, flush: true);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.

@@ -596,9 +596,16 @@ class SyncManager extends ChangeNotifier {
     required Notebook remote,
     DateTime? lastSyncedAt,
   }) {
+    final bool localHasUnuploadedAddedPdfPages =
+        local.syncStatus == SyncStatus.pendingUpload &&
+        local.pages.length > remote.pages.length &&
+        local.pages.any(
+          (p) => p.pdfBackgroundPath != null && p.pdfBackgroundPath!.isNotEmpty,
+        );
+
     final diffMs =
         local.updatedAt.difference(remote.updatedAt).inMilliseconds.abs();
-    if (diffMs < 1000) {
+    if (diffMs < 1000 && !localHasUnuploadedAddedPdfPages) {
       return ConflictResolutionResult(
         winner: ConflictWinner.equal,
         resolvedNotebook: local.copyWith(
@@ -623,9 +630,14 @@ class SyncManager extends ChangeNotifier {
         local.updatedAt != remote.updatedAt &&
         _hasMeaningfulDifference(local, remote);
 
-    if (localIsNewer) {
+    if (localIsNewer || localHasUnuploadedAddedPdfPages) {
       Notebook? backup;
-      if (bothChangedSinceLastSync) {
+      final bool preserveRemoteBackup = bothChangedSinceLastSync ||
+          (!localIsNewer &&
+              localHasUnuploadedAddedPdfPages &&
+              !alreadyConflictCopy &&
+              _hasMeaningfulDifference(local, remote));
+      if (preserveRemoteBackup) {
         backup = remote.copyWith(
           id: _uuid.v4(),
           title: '${remote.title} (Bản sao xung đột)',
@@ -868,7 +880,9 @@ class SyncManager extends ChangeNotifier {
           final liveAfterHydrate = _appState?.getNotebookById(freshLocal.id);
           if (liveAfterHydrate != null &&
               (liveAfterHydrate.updatedAt.isAfter(hydrated.updatedAt) ||
-                  liveAfterHydrate.pages.length > freshLocal.pages.length)) {
+                  liveAfterHydrate.pages.length > freshLocal.pages.length ||
+                  (liveAfterHydrate.syncStatus == SyncStatus.pendingUpload &&
+                      liveAfterHydrate.pages.length > hydrated.pages.length))) {
             _pendingUploadIds.add(liveAfterHydrate.id);
             _pendingSnapshots[liveAfterHydrate.id] = liveAfterHydrate;
             continue;

@@ -176,22 +176,24 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.12.0 with APK
+      - name: Publish Release v3.12.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.12.0
-          name: ChemNote Pro v3.12.0 (Chống mất trang PDF khi nhập, giữ mẫu giấy gốc, Bảng tuần hoàn 18 cột + Thế khử chuẩn E° & OAuth tự phục hồi 401)
+          tag_name: v3.12.1
+          name: ChemNote Pro v3.12.1 (Chống mất trang PDF tuyệt đối, xóa trang 144Hz không khựng & cuộn bút M-Pencil 3 toàn ứng dụng)
           body: |
-            ### ChemNote Pro v3.12.0
-            - **Khắc phục triệt để lỗi trang PDF nhập vào sổ bị biến mất:**
-              - Xếp hàng ghi đĩa tuần tự theo từng sổ tay (`_enqueueNotebookWrite`), hủy mọi timer lưu trễ cũ trước khi ghi trực tiếp, bổ sung thao tác nguyên tử `AppState.appendPages` và bảo vệ `SyncManager` không bao giờ ghi đè trang PDF mới nhập bằng snapshot cũ.
-            - **Giữ nguyên mẫu giấy & màu giấy gốc của sổ khi thêm trang sau PDF:**
-              - Kéo thêm trang mới hoặc bấm `+` sau một trang PDF nay tự động dùng lại `defaultTemplate`, `defaultPaperColor` và hướng giấy gốc của sổ tay thay vì tạo trang trắng trơn.
-            - **Nâng cấp Trung tâm Hóa học & Bảng tuần hoàn cho MatePad 11.5"S:**
-              - Mở rộng toàn chiều ngang màn hình, đẩy 5 tab công cụ sang thanh dọc bên **phải**, thu gọn sẵn mục **Ký hiệu nhanh** theo mặc định.
-              - Hiển thị **trọn vẹn 18 cột Bảng tuần hoàn** cùng lúc, tách bảng thông tin nguyên tố sang khung riêng **không che bảng tuần hoàn**, và bổ sung **Thế khử chuẩn `E°` (25°C, SHE)** cho 46 nguyên tố oxi hóa–khử phổ biến.
-            - **Nâng cao độ bền phiên Google Drive OAuth & Tự phục hồi HTTP 401:**
-              - Tự thử lại 1 lần khi mất mạng tạm thời/5xx mà không báo giả hết hạn phiên, lưu `refresh_token` mới khi Google xoay vòng, tự động làm mới token & gửi lại yêu cầu khi gặp HTTP `401`, bổ sung nút 1 chạm **"Kết nối lại Google"** kèm hướng dẫn Publish App (Production) tránh giới hạn 7 ngày.
+            ### ChemNote Pro v3.12.1
+            - **Khắc phục triệt để mọi nguyên nhân khiến trang PDF vừa nhập bị biến mất:**
+              - Gỡ thao tác đẩy snapshot trước-PDF vào Undo để cử chỉ **chạm 2 ngón (Undo)** không bao giờ vô tình xóa sạch toàn bộ trang PDF vừa nhập.
+              - Chuyển thứ tự nhảy sang trang PDF mới trước khi nạp trước ảnh nền (tăng cache lên 18 trang, bán kính 5 trang, luôn giữ trang đang xem) để ảnh PDF không bị giải phóng nhầm gây chớp trắng.
+              - Chống rơi lưu đĩa khi `compute(...)` gặp lỗi bằng cơ chế dự phòng mã hóa trực tiếp + `flushNotebookWrites()` ngay sau `appendPages`.
+              - Bảo vệ đồng bộ Google Drive 2 lớp (`SyncManager.resolveConflict` & `AppState.upsertNotebookFromSync`): tuyệt đối không ghi đè sổ có trang PDF mới nhập chưa tải lên ngay cả khi lệch đồng hồ thiết bị.
+            - **Xóa trang trong Danh sách trang mượt 144Hz không còn khựng:**
+              - Gắn `ValueKey(p.id)` + `RepaintBoundary` cố định cho từng thẻ trang, giảm kích thước giải mã ảnh thu nhỏ xuống `cacheWidth: 260` (nhẹ hơn ~7.6 lần RAM/CPU), tách phạm vi lắng nghe bằng `Selector`, và dùng `deferSave: true` (lưu nền 650ms + flush khi đóng modal) thay vì chặn luồng UI trên từng lần bấm xóa.
+            - **Cuộn mượt bằng bút M-Pencil 3 trên toàn ứng dụng & Danh sách trang:**
+              - Bật `PointerDeviceKind.stylus` và `invertedStylus` trên toàn bộ `MaterialApp` (`_ChemNoteScrollBehavior`), tạm tắt lá chắn tỳ tay native khi mở **Danh sách trang** và **Trung tâm Hóa học**, khóa `enableDrag: false` kèm nút `✕` đóng rõ ràng để vuốt bút xuống luôn cuộn mượt danh sách trang.
+            - **Mượt 144Hz trên kệ Thư viện:**
+              - Cô lập thẻ bìa sổ với `RepaintBoundary` + `ValueKey(nb.id)` và nạp trước `cacheExtent: 480.0`.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

@@ -1951,8 +1951,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   // PDF BACKGROUND & ELEMENT IMAGE DECODING (Windowed LRU to prevent OOM)
   // ===========================================================================
 
-  static const int _maxCachedPdfPages = 12;
-  static const int _pdfPreloadRadius = 4;
+  static const int _maxCachedPdfPages = 18;
+  static const int _pdfPreloadRadius = 5;
 
   void _touchPdfCache(String path) {
     final existing = _pdfImageCache.remove(path);
@@ -2069,7 +2069,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           notebook != null && notebook.pages.isNotEmpty
               ? _nearbyPdfKeepPaths(notebook)
               : const <String>{};
-      if (keepPaths.isNotEmpty && !keepPaths.contains(path)) {
+      final String? activePagePath =
+          (notebook != null && notebook.pages.isNotEmpty)
+              ? notebook
+                  .pages[
+                      _currentPageIndex.clamp(0, notebook.pages.length - 1).toInt()]
+                  .pdfBackgroundPath
+              : null;
+      final bool isActivePage = activePagePath != null && activePagePath == path;
+      if (keepPaths.isNotEmpty && !keepPaths.contains(path) && !isActivePage) {
         // Bỏ qua ảnh cũ vừa giải mã xong sau khi người dùng đã kéo tới vị trí khác xa
         decodedImage.dispose();
         return;
@@ -4402,12 +4410,23 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _openChemistryHub(NotePage page) {
     _commitActiveTextEdit();
+    unawaited(
+      HardwareService.instance.setEditorPalmShield(
+        enabled: false,
+        stylusPanMode: false,
+      ),
+    );
     ChemistryHubSheet.show(
       context,
       onInsertStencil: (stencilId) => _insertStencilElement(page, stencilId),
       onInsertText: (text) => _insertTextFromChemistryHub(page, text),
       onInsertSymbol: (sym) => _insertSymbolFromChemistryHub(page, sym),
-    );
+    ).whenComplete(() {
+      _lastNativePalmShieldEnabled = null;
+      if (mounted) {
+        _syncNativePalmShieldIfChanged(_appStateRef);
+      }
+    });
   }
 
   void _openQuickStencilPicker(NotePage page) {
@@ -4564,7 +4583,6 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       if (result == null || !mounted) return;
 
       final liveNb = appState.getNotebookById(notebook.id) ?? notebook;
-      _pushNotebookPagesUndo(liveNb);
       final int firstNewIndex = liveNb.pages.length;
       final Notebook? updatedNb = await appState.appendPages(
         notebook.id,
@@ -4576,9 +4594,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       final int safeJumpIdx = targetNb.pages.isEmpty
           ? 0
           : firstNewIndex.clamp(0, targetNb.pages.length - 1).toInt();
+      // Jump FIRST so _currentPageIndex & _renderedWindowCenterNotifier point to
+      // the newly imported PDF page before _prefetchNearbyPdfPages decodes it.
+      _jumpToPage(safeJumpIdx);
       _prewarmActiveDrawingPage(targetNb, safeJumpIdx);
       _prefetchNearbyPdfPages(targetNb);
-      _jumpToPage(safeJumpIdx);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -5806,17 +5826,28 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     bool selectionMode = false;
     final Set<String> selectedPageIds = <String>{};
     bool showBookmarkedOnly = false;
+    bool pagesMutatedInGrid = false;
+
+    unawaited(
+      HardwareService.instance.setEditorPalmShield(
+        enabled: false,
+        stylusPanMode: false,
+      ),
+    );
 
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
-      showDragHandle: true,
+      enableDrag: false,
+      showDragHandle: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (modalCtx, setModalState) {
-          final appState = modalCtx.watch<AppState>();
-          final liveNotebook = appState.getNotebookById(notebook.id) ?? notebook;
-          final isDark = Theme.of(modalCtx).brightness == Brightness.dark;
+        builder: (modalCtx, setModalState) => Selector<AppState, Notebook?>(
+          selector: (_, s) => s.getNotebookById(notebook.id),
+          builder: (selectorCtx, selectedNb, _) {
+            final appState = _appStateRef;
+            final liveNotebook = selectedNb ?? notebook;
+            final isDark = Theme.of(selectorCtx).brightness == Brightness.dark;
           final cardBorderMuted =
               isDark ? Colors.white24 : EditorColors.lightBorder;
           final cardFooterBg =
@@ -5908,14 +5939,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                                     child: Image.file(
                                                       File(p.pdfBackgroundPath!),
                                                       fit: BoxFit.contain,
-                                                      cacheWidth: liveNotebook
-                                                                  .pages
-                                                                  .length <=
-                                                              80
-                                                          ? 720
-                                                          : 480,
+                                                      cacheWidth: 260,
                                                       filterQuality:
-                                                          FilterQuality.medium,
+                                                          FilterQuality.low,
                                                       gaplessPlayback: true,
                                                       errorBuilder: (
                                                         _,
@@ -6151,21 +6177,19 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 GestureDetector(
                                   onTap: () async {
                                     _pushNotebookPagesUndo(liveNotebook);
+                                    pagesMutatedInGrid = true;
+                                    final int remainingLen =
+                                        liveNotebook.pages.length - 1;
                                     await appState.deletePage(
                                       liveNotebook.id,
                                       p.id,
+                                      deferSave: true,
                                     );
                                     if (mounted &&
-                                        _currentPageIndex >=
-                                            liveNotebook.pages.length - 1) {
-                                      setState(() {
-                                        _syncCurrentPageIndex(
-                                          math.max(
-                                            0,
-                                            liveNotebook.pages.length - 2,
-                                          ),
-                                        );
-                                      });
+                                        _currentPageIndex >= remainingLen) {
+                                      _syncCurrentPageIndex(
+                                        math.max(0, remainingLen - 1),
+                                      );
                                       _renderedWindowCenterNotifier.value =
                                           _currentPageIndex;
                                       _scheduleSaveViewportState();
@@ -6254,6 +6278,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                 });
                               },
                               child: const Text('Xong'),
+                            ),
+                            IconButton(
+                              tooltip: 'Đóng',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () => Navigator.pop(ctx),
                             ),
                           ],
                         )
@@ -6363,6 +6392,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                               icon: const Icon(Icons.add_rounded, size: 18),
                               label: const Text('Thêm'),
                             ),
+                            IconButton(
+                              tooltip: 'Đóng',
+                              icon: const Icon(Icons.close_rounded),
+                              onPressed: () => Navigator.pop(ctx),
+                            ),
                           ],
                         ),
                 ),
@@ -6411,6 +6445,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         )
                       : GridView.builder(
                           padding: const EdgeInsets.all(16),
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
                           cacheExtent: 360,
                           gridDelegate:
                               const SliverGridDelegateWithMaxCrossAxisExtent(
@@ -6427,44 +6464,50 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             final isCur = origIdx == _currentPageIndex;
                             final isSelected = selectedPageIds.contains(p.id);
 
-                            Widget tile(bool isDropHover) => InkWell(
-                                  onTap: () {
-                                    if (selectionMode) {
+                            Widget tile(bool isDropHover) => RepaintBoundary(
+                                  child: InkWell(
+                                    onTap: () {
+                                      if (selectionMode) {
+                                        setModalState(() {
+                                          if (isSelected) {
+                                            selectedPageIds.remove(p.id);
+                                          } else {
+                                            selectedPageIds.add(p.id);
+                                          }
+                                        });
+                                      } else {
+                                        Navigator.pop(ctx);
+                                        _jumpToPage(origIdx);
+                                      }
+                                    },
+                                    onLongPress: () {
                                       setModalState(() {
-                                        if (isSelected) {
-                                          selectedPageIds.remove(p.id);
-                                        } else {
-                                          selectedPageIds.add(p.id);
-                                        }
+                                        selectionMode = true;
+                                        selectedPageIds.add(p.id);
                                       });
-                                    } else {
-                                      Navigator.pop(ctx);
-                                      _jumpToPage(origIdx);
-                                    }
-                                  },
-                                  onLongPress: () {
-                                    setModalState(() {
-                                      selectionMode = true;
-                                      selectedPageIds.add(p.id);
-                                    });
-                                  },
-                                  borderRadius: BorderRadius.circular(10),
-                                  child: buildPageCardBody(
-                                    p: p,
-                                    origIdx: origIdx,
-                                    isCur: isCur,
-                                    isSelected: isSelected,
-                                    isDropHover: isDropHover,
+                                    },
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: buildPageCardBody(
+                                      p: p,
+                                      origIdx: origIdx,
+                                      isCur: isCur,
+                                      isSelected: isSelected,
+                                      isDropHover: isDropHover,
+                                    ),
                                   ),
                                 );
 
                             if (selectionMode ||
                                 showBookmarkedOnly ||
                                 liveNotebook.pages.length <= 1) {
-                              return tile(false);
+                              return KeyedSubtree(
+                                key: ValueKey<String>(p.id),
+                                child: tile(false),
+                              );
                             }
 
                             return DragTarget<int>(
+                              key: ValueKey<String>(p.id),
                               onWillAcceptWithDetails: (details) =>
                                   details.data != origIdx,
                               onAcceptWithDetails: (details) async {
@@ -6663,29 +6706,29 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                     }
                                     final countToDelete =
                                         selectedPageIds.length;
+                                    final int remainingLen =
+                                        liveNotebook.pages.length -
+                                            countToDelete;
                                     _pushNotebookPagesUndo(liveNotebook);
+                                    pagesMutatedInGrid = true;
                                     await appState.deletePages(
                                       liveNotebook.id,
                                       Set<String>.from(selectedPageIds),
+                                      deferSave: true,
                                     );
                                     setModalState(() {
                                       selectionMode = false;
                                       selectedPageIds.clear();
                                     });
                                     if (mounted) {
-                                      setState(() {
-                                        _syncCurrentPageIndex(
-                                          _currentPageIndex.clamp(
-                                            0,
-                                            math.max(
+                                      _syncCurrentPageIndex(
+                                        _currentPageIndex
+                                            .clamp(
                                               0,
-                                              liveNotebook.pages.length -
-                                                  countToDelete -
-                                                  1,
-                                            ),
-                                          ),
-                                        );
-                                      });
+                                              math.max(0, remainingLen - 1),
+                                            )
+                                            .toInt(),
+                                      );
                                       _renderedWindowCenterNotifier.value =
                                           _currentPageIndex;
                                       _scheduleSaveViewportState();
@@ -6707,9 +6750,32 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
               ],
             ),
           );
-        },
+          },
+        ),
       ),
-    );
+    ).whenComplete(() {
+      _lastNativePalmShieldEnabled = null;
+      if (mounted) {
+        _syncNativePalmShieldIfChanged(_appStateRef);
+        unawaited(_appStateRef.flushPendingSaves(onlyEdited: true));
+        if (pagesMutatedInGrid) {
+          final live = _appStateRef.getNotebookById(notebook.id);
+          if (live != null && live.pages.isNotEmpty) {
+            final int clamped =
+                _currentPageIndex.clamp(0, live.pages.length - 1).toInt();
+            if (clamped != _currentPageIndex) {
+              _syncCurrentPageIndex(clamped);
+            }
+            _renderedWindowCenterNotifier.value = _currentPageIndex;
+            if (!_useVerticalScroll(_appStateRef, live) &&
+                _horizontalPageController.hasClients) {
+              _horizontalPageController.jumpToPage(_currentPageIndex);
+            }
+          }
+          setState(() {});
+        }
+      }
+    });
   }
 
   // ===========================================================================

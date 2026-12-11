@@ -1424,6 +1424,7 @@ class AppState extends ChangeNotifier {
         _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
     _notebooks.sort(_compareByLastOpened);
     await _storage.saveNotebook(updated);
+    await _storage.flushNotebookWrites();
     _bumpLibraryRevision();
     notifyListeners();
     onNotebookChangedForSync?.call(updated);
@@ -1863,11 +1864,16 @@ class AppState extends ChangeNotifier {
         pendingLocal.updatedAt.isAfter(remoteNotebook.updatedAt)) {
       return;
     }
+    final existing = getNotebookById(remoteNotebook.id);
+    if (existing != null &&
+        existing.syncStatus == SyncStatus.pendingUpload &&
+        existing.pages.length > remoteNotebook.pages.length) {
+      return;
+    }
     _pendingSaveTimers.remove(remoteNotebook.id)?.cancel();
     _pendingSaveNotebooks.remove(remoteNotebook.id);
     _pendingSaveTriggerSync.remove(remoteNotebook.id);
 
-    final existing = getNotebookById(remoteNotebook.id);
     final synced = remoteNotebook.copyWith(
       syncStatus: SyncStatus.synced,
       lastOpenedAt: existing?.lastOpenedAt ?? remoteNotebook.lastOpenedAt,
@@ -2166,14 +2172,38 @@ class AppState extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<void> deletePage(String notebookId, String pageId) async {
+  Future<void> deletePage(
+    String notebookId,
+    String pageId, {
+    bool deferSave = false,
+  }) async {
     final notebook = getNotebookById(notebookId);
     if (notebook == null || notebook.pages.length <= 1) return;
     final remaining = notebook.pages.where((p) => p.id != pageId).toList();
+    if (remaining.length == notebook.pages.length) return;
     final reindexed = [
       for (int i = 0; i < remaining.length; i++) remaining[i].copyWith(index: i)
     ];
-    await updateNotebook(notebook.copyWith(pages: reindexed));
+    if (!deferSave) {
+      await updateNotebook(notebook.copyWith(pages: reindexed));
+      return;
+    }
+    final updated = notebook.copyWith(
+      pages: reindexed,
+      updatedAt: DateTime.now(),
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _bumpLibraryRevision();
+    notifyListeners();
+    _scheduleDebouncedNotebookSave(
+      updated,
+      delay: const Duration(milliseconds: 650),
+      triggerSync: true,
+    );
   }
 
   /// Chèn một hoặc nhiều trang vào vị trí [insertIndex] (mặc định cuối sổ tay) và đánh số lại chỉ mục.
@@ -2196,7 +2226,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// Xóa hàng loạt trang theo [pageIds] nhưng luôn giữ lại tối thiểu 1 trang trong sổ tay.
-  Future<void> deletePages(String notebookId, Set<String> pageIds) async {
+  Future<void> deletePages(
+    String notebookId,
+    Set<String> pageIds, {
+    bool deferSave = false,
+  }) async {
     if (pageIds.isEmpty) return;
     final notebook = getNotebookById(notebookId);
     if (notebook == null || notebook.pages.length <= 1) return;
@@ -2209,7 +2243,26 @@ class AppState extends ChangeNotifier {
     final reindexed = [
       for (int i = 0; i < remaining.length; i++) remaining[i].copyWith(index: i)
     ];
-    await updateNotebook(notebook.copyWith(pages: reindexed));
+    if (!deferSave) {
+      await updateNotebook(notebook.copyWith(pages: reindexed));
+      return;
+    }
+    final updated = notebook.copyWith(
+      pages: reindexed,
+      updatedAt: DateTime.now(),
+      syncStatus: notebook.syncStatus != SyncStatus.localOnly
+          ? SyncStatus.pendingUpload
+          : notebook.syncStatus,
+    );
+    _notebooks =
+        _notebooks.map((n) => n.id == updated.id ? updated : n).toList();
+    _bumpLibraryRevision();
+    notifyListeners();
+    _scheduleDebouncedNotebookSave(
+      updated,
+      delay: const Duration(milliseconds: 650),
+      triggerSync: true,
+    );
   }
 
   Future<void> toggleBookmark(String notebookId, String pageId) async {

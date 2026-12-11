@@ -1211,6 +1211,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             : (totalItems / crossAxisCount).ceil();
 
         return CustomScrollView(
+          cacheExtent: 480.0,
           slivers: [
             if (headerSection != null)
               SliverToBoxAdapter(child: headerSection),
@@ -1316,40 +1317,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
     required bool isTrash,
   }) {
     if (showAddTile && itemIndex == 0) {
-      return _NewNotebookTile(
-        onTap: () => _showQuickAddMenu(context),
-        onDoubleTap: () => _createQuickNote(context),
+      return RepaintBoundary(
+        key: const ValueKey<String>('new_notebook_tile'),
+        child: _NewNotebookTile(
+          onTap: () => _showQuickAddMenu(context),
+          onDoubleTap: () => _createQuickNote(context),
+        ),
       );
     }
 
     final nb = notebooks[showAddTile ? itemIndex - 1 : itemIndex];
     final bool isSelected = _selectedNotebookIds.contains(nb.id);
-    return NotebookCoverWidget(
-      key: ValueKey(nb.id),
-      notebook: nb,
-      selectionMode: _isSelectionMode,
-      isSelected: isSelected,
-      onTap: () {
-        if (_isSelectionMode) {
-          _toggleNotebookSelection(nb.id);
-          return;
-        }
-        if (isTrash) {
-          _showTrashNotebookOptions(context, nb);
-        } else {
-          _openNotebook(context, nb);
-        }
-      },
-      onLongPress: () {
-        if (_isSelectionMode) {
-          _toggleNotebookSelection(nb.id);
-        } else {
-          _enterSelectionMode(nb.id);
-        }
-      },
-      onMorePressed: () => isTrash
-          ? _showTrashNotebookOptions(context, nb)
-          : _showNotebookOptions(context, nb),
+    return RepaintBoundary(
+      key: ValueKey<String>(nb.id),
+      child: NotebookCoverWidget(
+        notebook: nb,
+        selectionMode: _isSelectionMode,
+        isSelected: isSelected,
+        onTap: () {
+          if (_isSelectionMode) {
+            _toggleNotebookSelection(nb.id);
+            return;
+          }
+          if (isTrash) {
+            _showTrashNotebookOptions(context, nb);
+          } else {
+            _openNotebook(context, nb);
+          }
+        },
+        onLongPress: () {
+          if (_isSelectionMode) {
+            _toggleNotebookSelection(nb.id);
+          } else {
+            _enterSelectionMode(nb.id);
+          }
+        },
+        onMorePressed: () => isTrash
+            ? _showTrashNotebookOptions(context, nb)
+            : _showNotebookOptions(context, nb),
+      ),
     );
   }
 
@@ -1573,6 +1579,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     return GridView.builder(
       padding: const EdgeInsets.all(20),
+      cacheExtent: 480.0,
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 280,
         mainAxisSpacing: 14,
@@ -2686,6 +2693,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                     File(path),
                                     fit: BoxFit.cover,
                                     cacheWidth: 160,
+                                    filterQuality: FilterQuality.medium,
+                                    gaplessPlayback: true,
                                     errorBuilder: (_, __, ___) =>
                                         const Icon(Icons.broken_image_outlined),
                                   ),

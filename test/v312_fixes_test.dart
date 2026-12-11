@@ -1,8 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 
+import 'package:chemnote/app.dart';
 import 'package:chemnote/core/models/drawing_elements.dart';
 import 'package:chemnote/core/models/note_page.dart';
+import 'package:chemnote/core/models/notebook.dart';
 import 'package:chemnote/core/providers/app_state.dart';
 import 'package:chemnote/core/storage/local_storage_service.dart';
 import 'package:chemnote/features/canvas/note_editor_screen.dart';
@@ -11,6 +14,7 @@ import 'package:chemnote/features/chemistry/data/elements_data.dart';
 import 'package:chemnote/features/sync/google_auth_service.dart';
 import 'package:chemnote/features/sync/google_drive_service.dart';
 import 'package:chemnote/features/sync/google_oauth_config.dart';
+import 'package:chemnote/features/sync/sync_manager.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -596,5 +600,270 @@ void main() {
       expect(tokenRefreshCalls, 1);
       expect(auth.needsReauth, isFalse);
     });
+  });
+
+  group('v3.12.1: Zero-Stutter Deferred Delete, PDF Sync Preservation & Global M-Pencil Scroll', () {
+    test(
+      'AppState.deletePage & deletePages with deferSave: true update RAM immediately, flush cleanly, and reload intact',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_v3121_defer_del_');
+        final storage = LocalStorageService(baseDirectory: tempDir);
+        final appState = AppState(storage: storage);
+
+        try {
+          final now = DateTime.utc(2026, 12, 11, 13, 0);
+          final nb = await appState.createNotebook(
+            title: 'Sổ Kiểm Thử Xóa Mượt',
+            initialPages: [
+              for (int i = 0; i < 5; i++)
+                NotePage(
+                  id: 'pg-$i',
+                  index: i,
+                  templateType: PaperTemplateType.sageRibbon,
+                  paperColor: PaperColorType.white,
+                  updatedAt: now,
+                ),
+            ],
+          );
+          expect(nb.pages.length, 5);
+
+          // 1. Single-page deferred delete updates RAM immediately & reindexes
+          await appState.deletePage(nb.id, 'pg-1', deferSave: true);
+          final afterSingle = appState.getNotebookById(nb.id)!;
+          expect(
+            afterSingle.pages.map((p) => p.id).toList(),
+            ['pg-0', 'pg-2', 'pg-3', 'pg-4'],
+          );
+          expect(
+            afterSingle.pages.map((p) => p.index).toList(),
+            [0, 1, 2, 3],
+          );
+
+          // 2. Batch multi-select deferred delete updates RAM immediately & reindexes
+          await appState.deletePages(
+            nb.id,
+            const <String>{'pg-2', 'pg-4'},
+            deferSave: true,
+          );
+          final afterBatch = appState.getNotebookById(nb.id)!;
+          expect(
+            afterBatch.pages.map((p) => p.id).toList(),
+            ['pg-0', 'pg-3'],
+          );
+          expect(afterBatch.pages.map((p) => p.index).toList(), [0, 1]);
+
+          // 3. Flush pending saves & verify disk reload preserves exact remaining pages
+          await appState.flushPendingSaves(onlyEdited: true);
+          await storage.flushNotebookWrites();
+          await storage.flushSidecarWrites();
+
+          final reloaded = AppState(
+            storage: LocalStorageService(baseDirectory: tempDir),
+          );
+          try {
+            await reloaded.loadAll();
+            final diskNb = reloaded.getNotebookById(nb.id)!;
+            expect(diskNb.pages.map((p) => p.id).toList(), ['pg-0', 'pg-3']);
+            expect(diskNb.pages.map((p) => p.index).toList(), [0, 1]);
+          } finally {
+            reloaded.dispose();
+          }
+        } finally {
+          appState.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
+
+    test(
+      'SyncManager.resolveConflict preserves local unuploaded PDF pages even when remote clock is newer (and backs up meaningful remote diff)',
+      () {
+        final manager = SyncManager(
+          attachConnectivityListener: false,
+          debounceDuration: const Duration(milliseconds: 50),
+        );
+        addTearDown(manager.dispose);
+
+        final tLocal = DateTime.utc(2026, 12, 11, 10, 0, 0);
+        final tRemoteNewer = DateTime.utc(2026, 12, 11, 10, 5, 0);
+
+        final localWithPdf = Notebook(
+          id: 'nb-pdf-sync',
+          title: 'Hóa Phân Tích',
+          createdAt: DateTime.utc(2026, 12, 1),
+          updatedAt: tLocal,
+          syncStatus: SyncStatus.pendingUpload,
+          driveFileId: 'drive-file-1',
+          pages: [
+            NotePage(id: 'p0', index: 0, updatedAt: tLocal),
+            NotePage(
+              id: 'pdf-1',
+              index: 1,
+              templateType: PaperTemplateType.blank,
+              paperColor: PaperColorType.white,
+              pdfBackgroundPath: '/tmp/slides/slide_1.png',
+              pdfPageNumber: 1,
+              updatedAt: tLocal,
+            ),
+            NotePage(
+              id: 'pdf-2',
+              index: 2,
+              templateType: PaperTemplateType.blank,
+              paperColor: PaperColorType.white,
+              pdfBackgroundPath: '/tmp/slides/slide_2.png',
+              pdfPageNumber: 2,
+              updatedAt: tLocal,
+            ),
+          ],
+        );
+
+        final remoteOlderContentNewerClock = Notebook(
+          id: 'nb-pdf-sync',
+          title: 'Hóa Phân Tích (Bản trên Drive)',
+          createdAt: DateTime.utc(2026, 12, 1),
+          updatedAt: tRemoteNewer,
+          syncStatus: SyncStatus.synced,
+          driveFileId: 'drive-file-1',
+          pages: [
+            NotePage(id: 'p0', index: 0, updatedAt: tRemoteNewer),
+          ],
+        );
+
+        final res = manager.resolveConflict(
+          local: localWithPdf,
+          remote: remoteOlderContentNewerClock,
+          lastSyncedAt: DateTime.utc(2026, 12, 11, 9, 0, 0),
+        );
+
+        expect(res.winner, ConflictWinner.local);
+        expect(res.resolvedNotebook.pages.length, 3);
+        expect(
+          res.resolvedNotebook.pages[1].pdfBackgroundPath,
+          '/tmp/slides/slide_1.png',
+        );
+        expect(res.conflictBackupCopy, isNotNull);
+        expect(res.conflictBackupCopy!.title, contains('Bản sao xung đột'));
+      },
+    );
+
+    test(
+      'AppState.upsertNotebookFromSync refuses to overwrite a pendingUpload local notebook that has more pages than remote',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_v3121_upsert_');
+        final appState = AppState(
+          storage: LocalStorageService(baseDirectory: tempDir),
+        );
+
+        try {
+          final now = DateTime.utc(2026, 12, 11, 13, 10);
+          final nb = await appState.createNotebook(title: 'Giáo Trình Điện Hóa');
+          await appState.updateNotebook(
+            nb.copyWith(
+              driveFileId: 'drive-99',
+              syncStatus: SyncStatus.synced,
+            ),
+            markPendingSync: false,
+          );
+
+          // Locally import 2 PDF pages -> becomes pendingUpload with 3 pages
+          await appState.appendPages(nb.id, [
+            NotePage(
+              id: 'pdf-a',
+              index: 1,
+              pdfBackgroundPath: '/tmp/a.png',
+              pdfPageNumber: 1,
+              updatedAt: now,
+            ),
+            NotePage(
+              id: 'pdf-b',
+              index: 2,
+              pdfBackgroundPath: '/tmp/b.png',
+              pdfPageNumber: 2,
+              updatedAt: now,
+            ),
+          ]);
+          final localBefore = appState.getNotebookById(nb.id)!;
+          expect(localBefore.syncStatus, SyncStatus.pendingUpload);
+          expect(localBefore.pages.length, 3);
+
+          // Shorter remote copy with newer clock must NOT overwrite local PDF pages
+          final shorterRemote = localBefore.copyWith(
+            pages: [localBefore.pages.first],
+            updatedAt: now.add(const Duration(minutes: 10)),
+            syncStatus: SyncStatus.synced,
+          );
+          await appState.upsertNotebookFromSync(shorterRemote);
+
+          final localAfter = appState.getNotebookById(nb.id)!;
+          expect(localAfter.pages.length, 3);
+          expect(localAfter.syncStatus, SyncStatus.pendingUpload);
+          expect(localAfter.pages[1].pdfBackgroundPath, '/tmp/a.png');
+          expect(localAfter.pages[2].pdfBackgroundPath, '/tmp/b.png');
+        } finally {
+          await appState.flushPendingSaves();
+          appState.dispose();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'ChemNoteApp global ScrollBehavior includes PointerDeviceKind.stylus and invertedStylus in dragDevices',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tempDir =
+            Directory.systemTemp.createTempSync('chemnote_v3121_scroll_');
+        final appState = AppState(
+          storage: LocalStorageService(baseDirectory: tempDir),
+        );
+        final syncManager = SyncManager(
+          appState: appState,
+          attachConnectivityListener: false,
+        );
+        addTearDown(() {
+          syncManager.dispose();
+          appState.dispose();
+          try {
+            if (tempDir.existsSync()) {
+              tempDir.deleteSync(recursive: true);
+            }
+          } catch (_) {}
+        });
+
+        await tester.pumpWidget(
+          ChemNoteApp(
+            appState: appState,
+            syncManager: syncManager,
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final materialApp =
+            tester.widget<MaterialApp>(find.byType(MaterialApp));
+        expect(materialApp.scrollBehavior, isNotNull);
+        final devices = materialApp.scrollBehavior!.dragDevices;
+        expect(devices, contains(PointerDeviceKind.touch));
+        expect(devices, contains(PointerDeviceKind.stylus));
+        expect(devices, contains(PointerDeviceKind.invertedStylus));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }
