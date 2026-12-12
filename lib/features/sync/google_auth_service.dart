@@ -133,7 +133,7 @@ class GoogleAuthService {
 
         _needsReauth = false;
         _lastAuthError = null;
-        unawaited(_seedFallbackFileIfMissing());
+        await _seedFallbackFileIfMissing();
         return _currentUser;
       }
     } catch (_) {

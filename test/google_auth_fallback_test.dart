@@ -77,9 +77,11 @@ void main() {
 
           // 2. Simulate HarmonyOS KeyStore wipe across APK update (SecureStorage completely empty!)
           FlutterSecureStorage.setMockInitialValues(<String, String>{});
+          final signOutClient = MockClient((_) async => http.Response('', 200));
 
           final auth2 = GoogleAuthService(
             secureStorage: secureStorage,
+            httpClient: signOutClient,
             sessionFallbackDir: tempDir,
           );
           final restoredUser = await auth2.loadSavedSession();
