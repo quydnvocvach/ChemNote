@@ -176,22 +176,18 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.1 with APK
+      - name: Publish Release v3.16.2 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.1
-          name: "ChemNote Pro v3.16.1 (Khởi động tức thì mượt như v3.12.1, hết lag 30s, không mất đăng nhập Google khi update & ảnh gần đây sạch đẹp)"
+          tag_name: v3.16.2
+          name: "ChemNote Pro v3.16.2 (Viết bút M-Pencil 3 tức thì 144Hz, hết hẳn delay và hiện nét trễ)"
           body: |
-            ### ChemNote Pro v3.16.1
-            - **Khởi động tức thì & Hết hẳn hiện tượng lag 30 giây sau khi mở/quay lại app:**
-              - Nạp sẵn danh sách sổ cục bộ ngay trước khung hình đầu tiên (`await appState.loadAll()`, timeout an toàn `8s`) — mở app thấy ngay toàn bộ sổ tay, không còn màn hình trống số `0` quay vòng tròn.
-              - Gỡ bỏ thao tác quét & sao lưu toàn bộ Device Vault lặp lại trên mỗi lần khởi động hoặc quay lại ứng dụng (`resumed`), đồng thời bỏ qua ghi lại các sổ chưa thay đổi — hết hẳn lag 30 giây sau khi mở app.
-            - **Khôi phục bộ dựng hình GPU mặc định siêu mượt như `v3.12.1`:**
-              - Gỡ bỏ cờ `EnableImpeller=false` để khôi phục pipeline dựng hình 144Hz chuẩn như bản v3.12.1 kết hợp lưu trữ JSON nguyên tử siêu ổn định (`notebooks/*.json`).
-            - **Chống đăng xuất tài khoản Google Drive khi cập nhật APK trên HarmonyOS:**
-              - Bổ sung bản lưu dự phòng phiên đăng nhập nội bộ trong vùng riêng tư của app (`.auth_session.json`) và nâng timeout đọc phiên lên `12s` — tự động khôi phục tài khoản & token ngay cả khi Android/HarmonyOS KeyStore bị reset sau khi cài đè APK mới.
-            - **Sửa triệt để ô đen & ảnh nội bộ tràn vào `Ảnh gần đây`:**
-              - Tự động tạo tệp `.nomedia` trong `Documents/ChemNote/Vault` và `Vault/media/`, lọc bỏ ảnh trong thư mục Vault khỏi `Ảnh gần đây` (`queryRecentImages`), đồng thời ghép nền trắng cho ảnh PNG trong suốt trước khi nén JPEG (`thumb_v3_`) — hết hẳn ô đen/ảnh lỗi khi chèn ảnh.
+            ### ChemNote Pro v3.16.2
+            - **Loại bỏ nguyên nhân làm khựng nét & hiện nét trễ khi viết bằng bút M-Pencil 3:**
+              - Chuyển thanh trượt trang bên phải sang `ValueNotifier` riêng (`_pageScrollbarExpandedNotifier`), loại bỏ hoàn toàn đợt dựng lại toàn màn hình (`setState`) ngay khi bắt đầu nét bút đầu tiên.
+              - Tách lớp nét đã viết (`Layer 1A/1B` theo từng cụm 24 nét) với `externalCacheKey` an toàn — nét mới thêm vào trang không bắt GPU phải vẽ lại toàn bộ trang cũ, trong khi tẩy/Undo/Redo/Lasso vẫn cập nhật tức thì.
+              - Ngăn `InteractiveViewer` dựng lại khi bút chạm/nhấc lên trong lúc đang hover trên trang, và mở rộng cửa sổ giữ sẵn lớp mực live sang ±2 trang.
+              - Hoãn sao lưu Device Vault và lưu JSON đĩa trong lúc tay bút đang viết liên tục (hết giật IO giữa chừng khi đang viết bài, vẫn tự động xả ngay khi thoát hoặc tạm dừng app).
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

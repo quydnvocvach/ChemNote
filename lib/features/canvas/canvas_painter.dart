@@ -93,6 +93,10 @@ class CanvasPainter extends CustomPainter {
   final bool drawTapes;
   final int? minZExclusive;
   final int? maxZInclusive;
+  final int? strokeStartIndex;
+  final int? strokeEndIndex;
+  final bool drawNonStrokeElements;
+  final int? externalCacheKey;
 
   CanvasPainter({
     required this.page,
@@ -113,6 +117,10 @@ class CanvasPainter extends CustomPainter {
     this.drawTapes = true,
     this.minZExclusive,
     this.maxZInclusive,
+    this.strokeStartIndex,
+    this.strokeEndIndex,
+    this.drawNonStrokeElements = true,
+    this.externalCacheKey,
   }) : super(
           repaint: Listenable.merge([
             if (lassoDragOffset != null) lassoDragOffset,
@@ -157,20 +165,28 @@ class CanvasPainter extends CustomPainter {
             ? erasingOverride.strokes
             : page.strokes;
 
-    for (final img in page.imageElements) {
-      if (_inZRange(img.zIndex)) {
-        items.add((z: img.zIndex, tie: 0, seq: seq++, item: img));
+    if (drawNonStrokeElements) {
+      for (final img in page.imageElements) {
+        if (_inZRange(img.zIndex)) {
+          items.add((z: img.zIndex, tie: 0, seq: seq++, item: img));
+        }
       }
     }
-    for (final stroke in activeStrokes) {
+    final int sStart = (strokeStartIndex ?? 0).clamp(0, activeStrokes.length);
+    final int sEnd = (strokeEndIndex ?? activeStrokes.length)
+        .clamp(sStart, activeStrokes.length);
+    for (int i = sStart; i < sEnd; i++) {
+      final stroke = activeStrokes[i];
       if (_inZRange(stroke.zIndex)) {
         final tie = stroke.toolType == ToolType.highlighter ? 1 : 3;
         items.add((z: stroke.zIndex, tie: tie, seq: seq++, item: stroke));
       }
     }
-    for (final stencil in page.stencilElements) {
-      if (_inZRange(stencil.zIndex)) {
-        items.add((z: stencil.zIndex, tie: 2, seq: seq++, item: stencil));
+    if (drawNonStrokeElements) {
+      for (final stencil in page.stencilElements) {
+        if (_inZRange(stencil.zIndex)) {
+          items.add((z: stencil.zIndex, tie: 2, seq: seq++, item: stencil));
+        }
       }
     }
 
@@ -975,8 +991,15 @@ class CanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CanvasPainter oldDelegate) {
+    final bool pageChanged = (externalCacheKey != null &&
+            oldDelegate.externalCacheKey != null)
+        ? oldDelegate.externalCacheKey != externalCacheKey
+        : oldDelegate.page != page;
     return oldDelegate.repaintVersion != repaintVersion ||
-        oldDelegate.page != page ||
+        pageChanged ||
+        oldDelegate.strokeStartIndex != strokeStartIndex ||
+        oldDelegate.strokeEndIndex != strokeEndIndex ||
+        oldDelegate.drawNonStrokeElements != drawNonStrokeElements ||
         oldDelegate.pdfBackgroundImage != pdfBackgroundImage ||
         oldDelegate.lassoSelection != lassoSelection ||
         oldDelegate.lassoSelectionBounds != lassoSelectionBounds ||

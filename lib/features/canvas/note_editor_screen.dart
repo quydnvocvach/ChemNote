@@ -207,7 +207,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       ValueNotifier<double?>(null);
   final ValueNotifier<int> _renderedWindowCenterNotifier = ValueNotifier<int>(0);
   bool _isScrubbingPages = false;
-  bool _pageScrollbarExpanded = true;
+  final ValueNotifier<bool> _pageScrollbarExpandedNotifier =
+      ValueNotifier<bool>(true);
   Timer? _pageScrollbarCollapseTimer;
   Timer? _scrubPrefetchTimer;
   BookTextContent? _bookTextContent;
@@ -229,6 +230,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   double _cachedMaxPageWidth = 0.0;
   int _repaintVersion = 0;
   final Map<String, int> _pageRepaintVersions = {};
+  final Map<String, int> _pageBaseRepaintVersions = {};
   final ValueNotifier<double> _refreshRateHzNotifier =
       ValueNotifier<double>(60.0);
   bool _initialTransitionSettled = false;
@@ -237,8 +239,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   bool _lastLassoHasSelection = false;
   Rect? _lastLassoBounds;
 
-  void _bumpPageRepaint(String pageId) {
+  void _bumpPageRepaint(String pageId, {bool bumpBaseLayer = true}) {
     _pageRepaintVersions[pageId] = (_pageRepaintVersions[pageId] ?? 0) + 1;
+    if (bumpBaseLayer) {
+      _pageBaseRepaintVersions[pageId] =
+          (_pageBaseRepaintVersions[pageId] ?? 0) + 1;
+    }
   }
 
   // Huawei Notes smart vertical axis-lock + ballistic fling state
@@ -455,6 +461,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   int _computeViewportGateSignature() {
     int sig = 0;
     final Notebook? nb = _appStateRef.getNotebookById(_activeNotebookId);
+    final bool isBookFlip =
+        _isBookMode(nb) && _appStateRef.bookViewMode == BookViewMode.flip;
     if (_stylusBlocksViewport) sig |= 1 << 0;
     if (_computeAllowZoomPan(_appStateRef)) sig |= 1 << 1;
     if (_activeTouchPointers.length >= 2) sig |= 1 << 2;
@@ -464,10 +472,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_overlayTouchPointers.isNotEmpty) sig |= 1 << 6;
     if (_appStateRef.freePaperMovement) sig |= 1 << 7;
     if (_useVerticalScroll(_appStateRef, nb)) sig |= 1 << 8;
-    if (_isStylusDown) sig |= 1 << 9;
-    if (_isDrawingPointerDown) sig |= 1 << 10;
+    if (isBookFlip || !_stylusBlocksViewport) {
+      if (_isStylusDown) sig |= 1 << 9;
+      if (_isDrawingPointerDown) sig |= 1 << 10;
+    }
     if (_stylusPanMode) sig |= 1 << 11;
-    if (_isBookMode(nb) && _appStateRef.bookViewMode == BookViewMode.flip) {
+    if (isBookFlip) {
       sig |= 1 << 12;
     }
     return sig;
@@ -1029,8 +1039,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       const Duration(milliseconds: 1800),
       () {
         if (!mounted || _isScrubbingPages) return;
-        if (_pageScrollbarExpanded) {
-          setState(() => _pageScrollbarExpanded = false);
+        if (_pageScrollbarExpandedNotifier.value) {
+          _pageScrollbarExpandedNotifier.value = false;
         }
       },
     );
@@ -1038,8 +1048,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _expandPageScrollbar({bool autoCollapse = true}) {
     _pageScrollbarCollapseTimer?.cancel();
-    if (!_pageScrollbarExpanded && mounted) {
-      setState(() => _pageScrollbarExpanded = true);
+    if (!_pageScrollbarExpandedNotifier.value && mounted) {
+      _pageScrollbarExpandedNotifier.value = true;
     }
     if (autoCollapse) {
       _schedulePageScrollbarCollapse();
@@ -1048,8 +1058,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _collapsePageScrollbarImmediately() {
     _pageScrollbarCollapseTimer?.cancel();
-    if (_pageScrollbarExpanded && !_isScrubbingPages && mounted) {
-      setState(() => _pageScrollbarExpanded = false);
+    if (_pageScrollbarExpandedNotifier.value &&
+        !_isScrubbingPages &&
+        mounted) {
+      _pageScrollbarExpandedNotifier.value = false;
     }
   }
 
@@ -1157,6 +1169,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _verticalScrollController.dispose();
     _horizontalPageController.dispose();
     _currentPageIndexNotifier.dispose();
+    _pageScrollbarExpandedNotifier.dispose();
     _renderedWindowCenterNotifier.dispose();
     _activeDrawingPageIdNotifier.dispose();
     _favoritesDockTopFractionNotifier.dispose();
@@ -1364,6 +1377,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     NotePage? undoSnapshot,
     bool fastInkCommit = false,
     bool blockTwoFingerUndo = false,
+    bool appendOnlyStroke = false,
   }) async {
     _viewportDirty = true;
     final bool canFastCommit = fastInkCommit &&
@@ -1376,7 +1390,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       if (undoSnapshot != null) {
         _pushUndo(undoSnapshot, blockTwoFingerUndo: blockTwoFingerUndo);
       }
-      _bumpPageRepaint(updatedPage.id);
+      _bumpPageRepaint(
+        updatedPage.id,
+        bumpBaseLayer: !appendOnlyStroke,
+      );
       await _appStateRef.updatePage(
         _activeNotebookId,
         updatedPage,
@@ -1563,7 +1580,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             targetNb.pages[targetStartPage].id;
       }
       _isScrubbingPages = false;
-      _pageScrollbarExpanded = true;
+      _pageScrollbarExpandedNotifier.value = true;
       _scrubPrefetchTimer?.cancel();
       _isZoomLocked = false;
       _lockedZoomScale = null;
@@ -2563,7 +2580,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
 
     if (_activeTool.isDrawingTool) {
-      if (_pageScrollbarExpanded && !_isScrubbingPages) {
+      if (_pageScrollbarExpandedNotifier.value && !_isScrubbingPages) {
         _collapsePageScrollbarImmediately();
       }
       final zoomScale = appState.zoomAdaptiveStroke
@@ -2921,6 +2938,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         latestPage.copyWith(strokes: [...latestPage.strokes, finalized]),
         undoSnapshot: latestPage,
         fastInkCommit: true,
+        appendOnlyStroke: true,
       );
     } else {
       _liveStrokePoints.clear();
@@ -3026,6 +3044,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           latestPage.copyWith(strokes: [...latestPage.strokes, finalized]),
           undoSnapshot: latestPage,
           fastInkCommit: true,
+          appendOnlyStroke: true,
         );
       } else {
         _liveStrokePoints.clear();
@@ -8703,35 +8722,39 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             ? 0.0
                             : (pillIdx / (pageCount - 1)).clamp(0.0, 1.0);
                         final double thumbTop = trackTop + frac * trackHeight;
-                        final bool isExpanded =
-                            _pageScrollbarExpanded || _isScrubbingPages;
 
-                        return Positioned(
-                          top: thumbTop,
-                          right: isExpanded ? 10 : 2,
-                          child: GestureDetector(
-                            key: const ValueKey<String>(
-                              'editor_page_scrollbar',
-                            ),
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () {
-                              if (!isExpanded) {
-                                _expandPageScrollbar(autoCollapse: true);
-                                return;
-                              }
-                              _schedulePageScrollbarCollapse();
-                              _openPageGridModal(notebook);
-                            },
-                            onVerticalDragStart: (_) {
-                              _pageScrollbarCollapseTimer?.cancel();
-                              _stopScrollFling();
-                              _scrubPrefetchTimer?.cancel();
-                              _setOverlayDragging(true);
-                              setState(() {
-                                _pageScrollbarExpanded = true;
-                                _isScrubbingPages = true;
-                              });
-                            },
+                        return ValueListenableBuilder<bool>(
+                          valueListenable: _pageScrollbarExpandedNotifier,
+                          builder: (_, expandedVal, __) {
+                            final bool isExpanded =
+                                expandedVal || _isScrubbingPages;
+
+                            return Positioned(
+                              top: thumbTop,
+                              right: isExpanded ? 10 : 2,
+                              child: GestureDetector(
+                                key: const ValueKey<String>(
+                                  'editor_page_scrollbar',
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () {
+                                  if (!isExpanded) {
+                                    _expandPageScrollbar(autoCollapse: true);
+                                    return;
+                                  }
+                                  _schedulePageScrollbarCollapse();
+                                  _openPageGridModal(notebook);
+                                },
+                                onVerticalDragStart: (_) {
+                                  _pageScrollbarCollapseTimer?.cancel();
+                                  _stopScrollFling();
+                                  _scrubPrefetchTimer?.cancel();
+                                  _setOverlayDragging(true);
+                                  _pageScrollbarExpandedNotifier.value = true;
+                                  setState(() {
+                                    _isScrubbingPages = true;
+                                  });
+                                },
                             onVerticalDragUpdate: (d) {
                               final box = _viewportStackKey.currentContext
                                   ?.findRenderObject() as RenderBox?;
@@ -8839,6 +8862,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                     ),
                                   ),
                           ),
+                        );
+                          },
                         );
                       },
                     );
@@ -9959,44 +9984,120 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
               return <Widget>[
                 Positioned.fill(
-                  child: RepaintBoundary(
-                    child: ValueListenableBuilder<int>(
-                      valueListenable: _strokeVersionNotifierForPage(page.id),
-                      builder: (_, strokeVer, __) {
-                        final NotePage livePage = _latestPage(page);
-                        return CustomPaint(
-                          size: pageSize,
-                          painter: CanvasPainter(
-                            page: livePage,
-                            elementImageCache: _elementImageCache,
-                            lassoSelection: isLassoOwner
-                                ? _lassoController.selection
-                                : const LassoSelection(),
-                            lassoSelectionBounds: isLassoOwner
-                                ? _lassoController.selectionBounds
-                                : null,
-                            lassoDragOffset:
-                                isLassoOwner ? _lassoDragOffsetNotifier : null,
-                            erasingStrokesNotifier:
-                                _erasingNotifierForPage(livePage.id),
-                            mediaRepaintListenable: mediaListenable,
-                            hiddenImageId: _selectedImageId,
-                            playingAudioId: _playingAudioId,
-                            playingAudioTimeMsNotifier:
-                                (_playingAudioId != null &&
-                                        livePage.strokes.any(
-                                            (s) => s.audioId == _playingAudioId))
-                                    ? _audioPositionMsNotifier
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _strokeVersionNotifierForPage(page.id),
+                    builder: (_, strokeVer, __) {
+                      final NotePage livePage = _latestPage(page);
+                      final erasingNotifier =
+                          _erasingNotifierForPage(livePage.id);
+                      final bool canSplitBatches = !hasStickies &&
+                          _playingAudioId == null &&
+                          !isLassoOwner &&
+                          erasingNotifier.value == null &&
+                          livePage.strokes.length >= 24;
+                      int splitIdx = 0;
+                      if (canSplitBatches) {
+                        final int candidate =
+                            (livePage.strokes.length ~/ 24) * 24;
+                        if (candidate > 0) {
+                          int maxNonStrokeZ = -0x3fffffff;
+                          for (final img in livePage.imageElements) {
+                            if (img.zIndex > maxNonStrokeZ) {
+                              maxNonStrokeZ = img.zIndex;
+                            }
+                          }
+                          for (final st in livePage.stencilElements) {
+                            if (st.zIndex > maxNonStrokeZ) {
+                              maxNonStrokeZ = st.zIndex;
+                            }
+                          }
+                          if (maxNonStrokeZ <=
+                              livePage.strokes[candidate - 1].zIndex) {
+                            splitIdx = candidate;
+                          }
+                        }
+                      }
+                      final int? baseCacheKey = splitIdx > 0
+                          ? Object.hash(
+                              livePage.id,
+                              livePage.paperColor,
+                              livePage.templateType,
+                              livePage.isLandscape,
+                              splitIdx,
+                              livePage.strokes.first.id,
+                              livePage.strokes[splitIdx - 1].id,
+                              identityHashCode(livePage.imageElements),
+                              identityHashCode(livePage.stencilElements),
+                              _selectedImageId,
+                              _pageBaseRepaintVersions[livePage.id] ?? 0,
+                            )
+                          : null;
+                      return Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          RepaintBoundary(
+                            child: CustomPaint(
+                              size: pageSize,
+                              painter: CanvasPainter(
+                                page: livePage,
+                                elementImageCache: _elementImageCache,
+                                lassoSelection: isLassoOwner
+                                    ? _lassoController.selection
+                                    : const LassoSelection(),
+                                lassoSelectionBounds: isLassoOwner
+                                    ? _lassoController.selectionBounds
                                     : null,
-                            repaintVersion: effectiveRepaintVersion + strokeVer,
-                            drawBackground: false,
-                            drawOverlays: !hasStickies,
-                            drawTapes: false,
-                            maxZInclusive: baseMaxZ,
+                                lassoDragOffset: isLassoOwner
+                                    ? _lassoDragOffsetNotifier
+                                    : null,
+                                erasingStrokesNotifier: erasingNotifier,
+                                mediaRepaintListenable: mediaListenable,
+                                hiddenImageId: _selectedImageId,
+                                playingAudioId: _playingAudioId,
+                                playingAudioTimeMsNotifier:
+                                    (_playingAudioId != null &&
+                                            livePage.strokes.any((s) =>
+                                                s.audioId == _playingAudioId))
+                                        ? _audioPositionMsNotifier
+                                        : null,
+                                repaintVersion: splitIdx > 0
+                                    ? _repaintVersion
+                                    : (effectiveRepaintVersion + strokeVer),
+                                drawBackground: false,
+                                drawOverlays: !hasStickies,
+                                drawTapes: false,
+                                maxZInclusive: baseMaxZ,
+                                strokeStartIndex: splitIdx > 0 ? 0 : null,
+                                strokeEndIndex: splitIdx > 0 ? splitIdx : null,
+                                drawNonStrokeElements: true,
+                                externalCacheKey: baseCacheKey,
+                              ),
+                            ),
                           ),
-                        );
-                      },
-                    ),
+                          if (splitIdx > 0 &&
+                              splitIdx < livePage.strokes.length)
+                            RepaintBoundary(
+                              child: CustomPaint(
+                                size: pageSize,
+                                painter: CanvasPainter(
+                                  page: livePage,
+                                  elementImageCache: _elementImageCache,
+                                  erasingStrokesNotifier: erasingNotifier,
+                                  repaintVersion:
+                                      effectiveRepaintVersion + strokeVer,
+                                  drawBackground: false,
+                                  drawOverlays: false,
+                                  drawTapes: false,
+                                  maxZInclusive: baseMaxZ,
+                                  strokeStartIndex: splitIdx,
+                                  strokeEndIndex: livePage.strokes.length,
+                                  drawNonStrokeElements: false,
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ),
 
@@ -10019,7 +10120,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         final String? activeDrawingId =
                             _activeDrawingPageIdNotifier.value;
                         final bool showLiveLayer = activeDrawingId == page.id ||
-                            (pageIndex - liveIdx).abs() <= 1;
+                            (pageIndex - liveIdx).abs() <= 2;
                         if (!showLiveLayer) return const SizedBox.expand();
                         return RepaintBoundary(
                           child: CustomPaint(

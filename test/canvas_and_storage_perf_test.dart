@@ -7,6 +7,7 @@ import 'package:chemnote/core/models/folder.dart';
 import 'package:chemnote/core/models/note_page.dart';
 import 'package:chemnote/core/models/notebook.dart';
 import 'package:chemnote/core/providers/app_state.dart';
+import 'package:chemnote/core/storage/device_vault_service.dart';
 import 'package:chemnote/core/storage/local_storage_service.dart';
 import 'package:chemnote/features/calculator/casio_math_engine.dart';
 import 'package:chemnote/features/canvas/canvas_painter.dart';
@@ -1953,6 +1954,147 @@ void main() {
 
       // Chained power expression evaluates cleanly
       expect(CasioMathEvaluator.evaluate('(2^2)^3'), closeTo(64.0, 1e-9));
+    });
+  });
+
+  group('v3.16.2 zero-delay stylus ink layer split & busy write deferral', () {
+    test('CanvasPainter Layer 1A/1B split skips repaint on append-only externalCacheKey and invalidates on key change', () {
+      final now = DateTime.utc(2026, 12, 12);
+      final strokes25 = List<Stroke>.generate(
+        25,
+        (i) => Stroke(
+          id: 's_$i',
+          toolType: ToolType.fountainPen,
+          colorValue: 0xFF111827,
+          width: 2.5,
+          zIndex: i + 1,
+          points: [
+            StrokePoint(x: 20.0 + i, y: 30.0, pressure: 0.6, timestamp: 100 + i),
+            StrokePoint(x: 28.0 + i, y: 42.0, pressure: 0.7, timestamp: 110 + i),
+          ],
+        ),
+      );
+      final page25 = NotePage(
+        id: 'page_split',
+        index: 0,
+        strokes: strokes25,
+        updatedAt: now,
+      );
+      final page26 = page25.copyWith(
+        strokes: [
+          ...strokes25,
+          const Stroke(
+            id: 's_25',
+            toolType: ToolType.fountainPen,
+            colorValue: 0xFF111827,
+            width: 2.5,
+            zIndex: 26,
+            points: [
+              StrokePoint(x: 60.0, y: 70.0, pressure: 0.6, timestamp: 200),
+              StrokePoint(x: 72.0, y: 84.0, pressure: 0.7, timestamp: 210),
+            ],
+          ),
+        ],
+      );
+
+      final layer1AOld = CanvasPainter(
+        page: page25,
+        drawBackground: false,
+        drawOverlays: true,
+        drawTapes: false,
+        strokeStartIndex: 0,
+        strokeEndIndex: 24,
+        drawNonStrokeElements: true,
+        externalCacheKey: 4242,
+        repaintVersion: 0,
+      );
+      final layer1AAppended = CanvasPainter(
+        page: page26,
+        drawBackground: false,
+        drawOverlays: true,
+        drawTapes: false,
+        strokeStartIndex: 0,
+        strokeEndIndex: 24,
+        drawNonStrokeElements: true,
+        externalCacheKey: 4242,
+        repaintVersion: 0,
+      );
+      final layer1AInvalidated = CanvasPainter(
+        page: page26,
+        drawBackground: false,
+        drawOverlays: true,
+        drawTapes: false,
+        strokeStartIndex: 0,
+        strokeEndIndex: 24,
+        drawNonStrokeElements: true,
+        externalCacheKey: 4243,
+        repaintVersion: 0,
+      );
+
+      expect(layer1AAppended.shouldRepaint(layer1AOld), isFalse);
+      expect(layer1AInvalidated.shouldRepaint(layer1AOld), isTrue);
+
+      final rec1A = ui.PictureRecorder();
+      layer1AAppended.paint(Canvas(rec1A), const Size(400, 400));
+      rec1A.endRecording().dispose();
+
+      final layer1B = CanvasPainter(
+        page: page26,
+        drawBackground: false,
+        drawOverlays: false,
+        drawTapes: false,
+        strokeStartIndex: 24,
+        strokeEndIndex: page26.strokes.length,
+        drawNonStrokeElements: false,
+        repaintVersion: 1,
+      );
+      final rec1B = ui.PictureRecorder();
+      layer1B.paint(Canvas(rec1B), const Size(400, 400));
+      rec1B.endRecording().dispose();
+    });
+
+    test('LocalStorageService defers Vault mirror while stylus busy, flushes immediately on exit, and AppState tracks cooldown', () async {
+      final baseDir = Directory.systemTemp.createTempSync('chemnote_base_busy_');
+      final vaultDir = Directory.systemTemp.createTempSync('chemnote_vault_busy_');
+      addTearDown(() {
+        if (baseDir.existsSync()) baseDir.deleteSync(recursive: true);
+        if (vaultDir.existsSync()) vaultDir.deleteSync(recursive: true);
+      });
+
+      bool busy = true;
+      final vault = DeviceVaultService(overrideVaultDir: vaultDir);
+      final storage = LocalStorageService(
+        baseDirectory: baseDir,
+        deviceVault: vault,
+        isUserWritingBusy: () => busy,
+      );
+      final now = DateTime.utc(2026, 12, 12, 12, 0);
+      final nb = Notebook(
+        id: 'nb-busy-test',
+        title: 'Stylus Quiet Write',
+        pages: [NotePage(id: 'p1', index: 0, updatedAt: now)],
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      await storage.saveNotebook(nb);
+      final mirroredFile = File(
+        '${vaultDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}nb-busy-test.json',
+      );
+      expect(await mirroredFile.exists(), isFalse);
+
+      await storage.flushVaultWrites();
+      expect(await mirroredFile.exists(), isTrue);
+
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: baseDir),
+      );
+      addTearDown(appState.dispose);
+      expect(appState.isUserWritingBusy, isFalse);
+      appState.setStylusDrawingActive(true);
+      expect(appState.isUserWritingBusy, isTrue);
+      appState.setStylusDrawingActive(false);
+      expect(appState.isUserWritingBusy, isTrue);
     });
   });
 }

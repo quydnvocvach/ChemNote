@@ -164,7 +164,9 @@ class AppState extends ChangeNotifier {
     LocalStorageService? storage,
     Uuid? uuid,
   })  : _storage = storage ?? LocalStorageService(),
-        _uuid = uuid ?? const Uuid();
+        _uuid = uuid ?? const Uuid() {
+    _storage.isUserWritingBusy = () => isUserWritingBusy;
+  }
 
   LocalStorageService get storage => _storage;
   List<Folder> get folders => List.unmodifiable(_folders);
@@ -2356,6 +2358,11 @@ class AppState extends ChangeNotifier {
   bool _isStylusDrawingActive = false;
   int _lastStylusActivityMs = 0;
   bool get isStylusDrawingActive => _isStylusDrawingActive;
+  bool get isUserWritingBusy =>
+      _isStylusDrawingActive ||
+      (_lastStylusActivityMs > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - _lastStylusActivityMs) <
+              2200);
 
   void setStylusDrawingActive(bool active) {
     _isStylusDrawingActive = active;
@@ -2412,10 +2419,7 @@ class AppState extends ChangeNotifier {
     _pendingSaveTimers[notebook.id] = Timer(
       delay,
       () {
-        final bool recentlyWrote = _lastStylusActivityMs > 0 &&
-            (DateTime.now().millisecondsSinceEpoch - _lastStylusActivityMs) <
-                1500;
-        if (_isStylusDrawingActive || recentlyWrote) {
+        if (isUserWritingBusy) {
           final latest = _pendingSaveNotebooks[notebook.id];
           if (latest != null) {
             _scheduleDebouncedNotebookSave(

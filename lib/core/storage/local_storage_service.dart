@@ -38,6 +38,7 @@ class LocalStorageService {
   final DatabaseFactory? _sqliteDatabaseFactory;
   final bool _enableSqlite;
   final DeviceVaultService? _deviceVault;
+  bool Function()? isUserWritingBusy;
   SqliteNotebookStore? _sqliteStore;
   bool _sqliteUnavailable = false;
   bool _legacyMigrationChecked = false;
@@ -56,6 +57,7 @@ class LocalStorageService {
     DatabaseFactory? sqliteDatabaseFactory,
     bool? enableSqlite,
     DeviceVaultService? deviceVault,
+    this.isUserWritingBusy,
   })  : _overrideBaseDir = baseDirectory,
         _uuid = uuid ?? const Uuid(),
         _sqliteDatabaseFactory = sqliteDatabaseFactory,
@@ -187,15 +189,28 @@ class LocalStorageService {
     }
   }
 
-  void _scheduleVaultNotebookMirror(Notebook notebook) {
+  void _scheduleVaultNotebookMirror(
+    Notebook notebook, {
+    Duration delay = const Duration(milliseconds: 5000),
+  }) {
     final vault = _deviceVault;
     if (vault == null) return;
     Zone.root.run(() {
       _pendingVaultNotebooks[notebook.id] = notebook;
       _pendingVaultTimers[notebook.id]?.cancel();
       _pendingVaultTimers[notebook.id] = Timer(
-        const Duration(milliseconds: 2000),
+        delay,
         () {
+          if (isUserWritingBusy?.call() == true) {
+            final stillPending = _pendingVaultNotebooks[notebook.id];
+            if (stillPending != null) {
+              _scheduleVaultNotebookMirror(
+                stillPending,
+                delay: const Duration(milliseconds: 4000),
+              );
+            }
+            return;
+          }
           _pendingVaultTimers.remove(notebook.id);
           final pending = _pendingVaultNotebooks.remove(notebook.id);
           if (pending == null) return;
