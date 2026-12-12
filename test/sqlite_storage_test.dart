@@ -915,5 +915,225 @@ void main() {
         }
       },
     );
+
+    test(
+      'Test 11: v3.16.0 zero-data-loss rollback rescue from chemnote.db + notebooks_legacy_backup/ -> pure Atomic JSON',
+      () async {
+        final tempDir = Directory.systemTemp.createTempSync(
+          'chemnote_v316_rollback_rescue_',
+        );
+        final sqliteSeedStorage = LocalStorageService(
+          baseDirectory: tempDir,
+          sqliteDatabaseFactory: databaseFactoryFfi,
+        );
+        LocalStorageService? rollbackStorage;
+        LocalStorageService? freshJsonStorage;
+
+        try {
+          // 0. Verify default LocalStorageService() without sqliteDatabaseFactory runs in pure JSON mode
+          final defaultProbe = LocalStorageService(baseDirectory: tempDir);
+          expect(defaultProbe.isUsingSqlite, isFalse);
+
+          final olderTime = DateTime.utc(2026, 12, 10, 8, 0);
+          final newerTime = DateTime.utc(2026, 12, 12, 11, 0);
+
+          // 1. Seed a newer 2-page notebook in SQLite chemnote.db (simulating v3.15.0)
+          final nbSql = Notebook(
+            id: 'rollback-nb-sql',
+            title: 'Hóa Hữu Cơ Cao Cấp (v3.15 SQLite)',
+            pages: [
+              _makePage(
+                'sql-p0',
+                0,
+                newerTime,
+                strokes: [
+                  _makeStroke('sql-s0', offset: 4.0),
+                  _makeStroke('sql-s1', offset: 12.0),
+                ],
+                isBookmarked: true,
+              ),
+              _makePage(
+                'sql-p1',
+                1,
+                newerTime,
+                templateType: PaperTemplateType.blank,
+                paperColor: PaperColorType.white,
+                pdfBackgroundPath: '/storage/slides/organic_ch2.png',
+                pdfPageNumber: 2,
+              ),
+            ],
+            createdAt: olderTime,
+            updatedAt: newerTime,
+            lastOpenedAt: newerTime,
+          );
+          await sqliteSeedStorage.saveNotebook(nbSql);
+          await sqliteSeedStorage.flushNotebookWrites();
+          await sqliteSeedStorage.close();
+
+          final rootDir = await defaultProbe.getRootDirectory();
+          final dbFile = File(
+            '${rootDir.path}${Platform.pathSeparator}chemnote.db',
+          );
+          expect(await dbFile.exists(), isTrue);
+
+          // 2. Seed notebooks_legacy_backup/ with:
+          //    (a) an OLDER 1-page copy of nbSql (must NOT overwrite newer SQLite version)
+          //    (b) a DIFFERENT notebook nbLegacyOnly (must be rescued into notebooks/*.json)
+          final backupDir = Directory(
+            '${rootDir.path}${Platform.pathSeparator}notebooks_legacy_backup',
+          );
+          await backupDir.create(recursive: true);
+
+          final nbSqlOlderBackup = Notebook(
+            id: nbSql.id,
+            title: 'Bản Cũ Trong Legacy Backup',
+            pages: [
+              _makePage('sql-old-p0', 0, olderTime),
+            ],
+            createdAt: olderTime,
+            updatedAt: olderTime,
+          );
+          final nbLegacyOnly = Notebook(
+            id: 'rollback-nb-legacy',
+            title: 'Sổ Hóa Đại Cương (Chỉ Ở Legacy Backup)',
+            pages: [
+              _makePage(
+                'leg-p0',
+                0,
+                olderTime,
+                strokes: [_makeStroke('leg-s0', offset: 8.0)],
+              ),
+            ],
+            createdAt: olderTime,
+            updatedAt: olderTime,
+          );
+          await File(
+            '${backupDir.path}${Platform.pathSeparator}${nbSqlOlderBackup.id}.json',
+          ).writeAsString(jsonEncode(nbSqlOlderBackup.toJson()));
+          await File(
+            '${backupDir.path}${Platform.pathSeparator}${nbLegacyOnly.id}.json',
+          ).writeAsString(jsonEncode(nbLegacyOnly.toJson()));
+
+          // 3. Open pure Atomic JSON storage (enableSqlite: false, with FFI factory so rescue can read chemnote.db on test host)
+          rollbackStorage = LocalStorageService(
+            baseDirectory: tempDir,
+            enableSqlite: false,
+            sqliteDatabaseFactory: databaseFactoryFfi,
+          );
+          expect(rollbackStorage.isUsingSqlite, isFalse);
+
+          final rescued = await rollbackStorage.loadNotebooks();
+          expect(rescued.length, 2);
+
+          final rescuedSql = rescued.firstWhere((n) => n.id == nbSql.id);
+          expect(rescuedSql.title, 'Hóa Hữu Cơ Cao Cấp (v3.15 SQLite)');
+          expect(rescuedSql.pages.length, 2);
+          expect(
+            rescuedSql.pages[0].strokes.map((s) => s.id).toList(),
+            ['sql-s0', 'sql-s1'],
+          );
+          expect(rescuedSql.pages[0].isBookmarked, isTrue);
+          expect(
+            rescuedSql.pages[1].pdfBackgroundPath,
+            '/storage/slides/organic_ch2.png',
+          );
+
+          final rescuedLegacy =
+              rescued.firstWhere((n) => n.id == nbLegacyOnly.id);
+          expect(rescuedLegacy.title, 'Sổ Hóa Đại Cương (Chỉ Ở Legacy Backup)');
+          expect(rescuedLegacy.pages.length, 1);
+          expect(rescuedLegacy.pages.single.strokes.single.id, 'leg-s0');
+
+          // 4. Verify BOTH JSON files exist in notebooks/, chemnote.db retired, sidecars deleted, backup archived
+          final notebooksDir = Directory(
+            '${rootDir.path}${Platform.pathSeparator}notebooks',
+          );
+          expect(
+            await File(
+              '${notebooksDir.path}${Platform.pathSeparator}${nbSql.id}.json',
+            ).exists(),
+            isTrue,
+          );
+          expect(
+            await File(
+              '${notebooksDir.path}${Platform.pathSeparator}${nbLegacyOnly.id}.json',
+            ).exists(),
+            isTrue,
+          );
+          expect(await dbFile.exists(), isFalse);
+          expect(
+            await File(
+              '${rootDir.path}${Platform.pathSeparator}chemnote.db.retired_backup',
+            ).exists(),
+            isTrue,
+          );
+          expect(
+            await File('${dbFile.path}-wal').exists(),
+            isFalse,
+          );
+          expect(
+            await File('${dbFile.path}-shm').exists(),
+            isFalse,
+          );
+          expect(await backupDir.exists(), isFalse);
+          expect(
+            await Directory(
+              '${rootDir.path}${Platform.pathSeparator}notebooks_legacy_backup_archived',
+            ).exists(),
+            isTrue,
+          );
+
+          // 5. Subsequent edits & deletes write ONLY to notebooks/*.json and NEVER recreate chemnote.db
+          final editTime = DateTime.utc(2026, 12, 12, 11, 30);
+          final editedPage0 = rescuedSql.pages[0].copyWith(
+            strokes: [
+              ...rescuedSql.pages[0].strokes,
+              _makeStroke('json-after-rollback-s2', offset: 24.0),
+            ],
+            updatedAt: editTime,
+          );
+          final updatedSqlNb = rescuedSql.copyWith(
+            title: 'Hóa Hữu Cơ (Đã Lưu JSON Nguyên Tử)',
+            pages: [editedPage0, rescuedSql.pages[1]],
+            lastPageIndex: 1,
+            updatedAt: editTime,
+          );
+          await rollbackStorage.saveSinglePage(updatedSqlNb, editedPage0);
+          await rollbackStorage.saveNotebookMetadataOnly(updatedSqlNb);
+          await rollbackStorage.saveNotebookViewportOnly(updatedSqlNb);
+          await rollbackStorage.deleteNotebookFile(nbLegacyOnly.id);
+          await rollbackStorage.flushNotebookWrites();
+
+          expect(await dbFile.exists(), isFalse);
+          expect(
+            await File(
+              '${notebooksDir.path}${Platform.pathSeparator}${nbLegacyOnly.id}.json',
+            ).exists(),
+            isFalse,
+          );
+
+          // 6. Cold reopen using default LocalStorageService(baseDirectory: tempDir) -> pure JSON, zero resurrection
+          freshJsonStorage = LocalStorageService(baseDirectory: tempDir);
+          expect(freshJsonStorage.isUsingSqlite, isFalse);
+          final reloaded = await freshJsonStorage.loadNotebooks();
+          expect(reloaded.map((n) => n.id).toList(), [nbSql.id]);
+          final finalNb = reloaded.single;
+          expect(finalNb.title, 'Hóa Hữu Cơ (Đã Lưu JSON Nguyên Tử)');
+          expect(finalNb.lastPageIndex, 1);
+          expect(
+            finalNb.pages[0].strokes.map((s) => s.id).toList(),
+            ['sql-s0', 'sql-s1', 'json-after-rollback-s2'],
+          );
+          expect(await dbFile.exists(), isFalse);
+        } finally {
+          await sqliteSeedStorage.close();
+          if (rollbackStorage != null) await rollbackStorage.close();
+          if (freshJsonStorage != null) await freshJsonStorage.close();
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        }
+      },
+    );
   });
 }

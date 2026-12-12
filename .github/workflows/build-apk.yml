@@ -141,7 +141,7 @@ jobs:
 
       - name: Build Release APK for Huawei MatePad 11.5"S & Android
         run: |
-          flutter build apk --release --split-per-abi 2>&1 | tee build_output.txt
+          flutter build apk --release 2>&1 | tee build_output.txt
           BUILD_EXIT=${PIPESTATUS[0]}
           if [ "$BUILD_EXIT" -ne 0 ]; then
             tr '\r' '\n' < build_output.txt | grep -v -E "Unzipping|Downloading|^\[" | grep -E "FAILURE:|What went wrong|Execution failed|Error:|Exception:|Cannot |e: |Caused by:" -A 2 | tail -n 25 | while IFS= read -r line; do
@@ -151,9 +151,7 @@ jobs:
           exit $BUILD_EXIT
 
       - name: Rename Release APK
-        run: |
-          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk ChemNote-MatePad-11.5s-release.apk
-          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk ChemNote-Android-arm32-release.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk ChemNote-MatePad-11.5s-release.apk
 
       - name: Verify real page-flip WAVs are preserved unshrunk inside Release APK
         run: |
@@ -178,24 +176,23 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.15.0 with APK
+      - name: Publish Release v3.16.0 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.15.0
-          name: "ChemNote Pro v3.15.0 (Khắc phục triệt để văng app & màn hình đen trên MatePad HarmonyOS, Background Isolate 144Hz & Device Vault)"
+          tag_name: v3.16.0
+          name: "ChemNote Pro v3.16.0 (Lưu trữ JSON nguyên tử siêu ổn định + Cứu dữ liệu 0% mất mát, APK Universal versionCode 5001 & Giữ nguyên 100% tính năng v3.13–v3.15)"
           body: |
-            ### ChemNote Pro v3.15.0
-            - **Khắc phục triệt để lỗi văng app, lag toàn giao diện & màn hình đen khi mở lại trên Huawei MatePad 11.5"S (HarmonyOS):**
-              - **Tắt Impeller Vulkan (`EnableImpeller=false`):** Chuyển sang bộ kết xuất **Skia OpenGL ES 144Hz** siêu ổn định trên GPU Huawei Maleoon 910, chấm dứt tình trạng lag, văng app và đen màn hình do driver Vulkan.
-              - **Khởi động tức thì không chặn khung hình đầu:** Gọi `runApp()` ngay lập tức trước khi nạp dữ liệu nền, bổ sung bộ bảo vệ ngoại lệ toàn cục (`PlatformDispatcher.onError`) và timeout `4s` cho khởi tạo Đồng bộ/Keystore — hết hẳn lỗi màn hình đen khi mở lại app.
-              - **Chống tràn RAM GPU (OOM):** Tối ưu giới hạn bộ đệm ảnh/PDF (`_maxCachedPdfPages: 10`, `PageGridThumbnailCache: 36`, `imageCache: 80 MB`) và tự động xả bộ đệm ngay khi hệ thống báo thiếu RAM (`didHaveMemoryPressure`).
-            - **Loại bỏ giật/đơ 1–3 giây khi lưu & đồng bộ nhờ Background Isolate (`Isolate.run`):**
-              - Đẩy toàn bộ mã hóa/giải mã JSON nặng của SQLite (`SqliteNotebookStore`) và Google Drive (`GoogleDriveService`) sang luồng nền (nhả khóa ghi SQLite `< 3ms`), kết hợp nhường khung hình `16ms` giữa mỗi sổ khi đồng bộ (`SyncManager`).
-            - **Kho lưu trữ bền vững trên máy — Device Vault (`/Documents/ChemNote/Vault`):**
-              - Tự động sao lưu tăng dần toàn bộ sổ tay, thư mục, **kho hình nền & ảnh bìa ngẫu nhiên**, bút yêu thích, sticker và ảnh/PDF nền ra `Documents/ChemNote/Vault`. Khi xóa app cài lại sẽ **tự đọc và khôi phục ngay sổ & hình nền từ máy mà không cần đợi Google Drive**.
-            - **Giữ nguyên bản cài đặt `arm64-v8a` siêu gọn (~22,5 MB) & Trình cập nhật đa luồng 6 kết nối 1 chạm.**
-          files: |
-            ChemNote-MatePad-11.5s-release.apk
-            ChemNote-Android-arm32-release.apk
+            ### ChemNote Pro v3.16.0
+            - **Quay lại cơ chế lưu trữ JSON nguyên tử từng sổ (`notebooks/*.json` + `compute` luồng nền) siêu ổn định như v3.12.1:**
+              - Mặc định không còn mở SQLite trong quá trình sử dụng hàng ngày, chấm dứt triệt để mọi lỗi tương thích SQLite trên Android/HarmonyOS.
+              - **Tự động cứu dữ liệu 1 lần không mất mát (0% data loss):** Khi mở v3.16.0 lần đầu, ứng dụng tự động đọc toàn bộ sổ từ `chemnote.db` và `notebooks_legacy_backup/`, ghi an toàn về `notebooks/*.json` (luôn ưu tiên bản mới nhất / nhiều trang nhất), sau đó lưu trữ bản sao dự phòng `chemnote.db.retired_backup` và dọn sạch `-wal`/`-shm`.
+            - **Quay lại bản APK Universal chuẩn (`flutter build apk --release`, `versionCode 5001`):**
+              - Đảm bảo tương thích tuyệt đối trên mọi máy Huawei HarmonyOS và Android, hỗ trợ **cài đè trực tiếp siêu mượt** lên tất cả các bản v3.14.1 / v3.14.2 / v3.15.0 trước đó mà không bị lỗi hạ cấp `versionCode`.
+            - **Giữ nguyên 100% toàn bộ tính năng và tối ưu từ v3.13–v3.15:**
+              - Đặt & đổi tên từng trang trong Danh sách trang; lưới trang `PageGridThumbnail` cuộn mượt 144Hz; nút mũi tên Undo hoàn tác PDF & bảo vệ cử chỉ chạm 2 ngón cho PDF/Ảnh.
+              - Thanh cuộn cạnh phải tự thu gọn siêu mảnh `6×44px` chống chạm nhầm & ghi nhớ vị trí thanh bút yêu thích (`QuickPenFavoritesDock`).
+              - Trình tải cập nhật đa luồng 6 kết nối + cài đặt 1 chạm ngay trong ứng dụng; Kho lưu trữ bền vững trên máy **Device Vault (`Documents/ChemNote/Vault`)** tự khôi phục sổ & hình nền khi xóa cài lại app.
+              - Tắt Impeller Vulkan (`EnableImpeller=false`, dùng Skia OpenGL ES 144Hz trên GPU Huawei Maleoon 910), khởi động tức thì chống màn hình đen, Background Isolate cho đồng bộ Google Drive & tự xả RAM chống văng app.
+          files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

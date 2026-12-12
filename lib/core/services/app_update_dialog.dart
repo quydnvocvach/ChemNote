@@ -178,7 +178,7 @@ class _ChemNoteUpdateDialogState extends State<_ChemNoteUpdateDialog> {
     final bool isArm64 =
         lowerName.contains('matepad') || lowerName.contains('arm64');
     final String label = isArm64
-        ? '~${_formatMb(sizeBytes)} • Tối ưu arm64 cho MatePad'
+        ? '~${_formatMb(sizeBytes)} • Bản cài đặt chuẩn MatePad (tải nhanh 6 luồng)'
         : '~${_formatMb(sizeBytes)}';
 
     return Padding(

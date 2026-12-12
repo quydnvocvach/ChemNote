@@ -41,6 +41,7 @@ class LocalStorageService {
   SqliteNotebookStore? _sqliteStore;
   bool _sqliteUnavailable = false;
   bool _legacyMigrationChecked = false;
+  bool _rollbackRescueChecked = false;
   final Map<String, Future<void>> _notebookWriteChains = {};
   final Map<String, int> _latestFullSaveSeq = {};
   final Map<String, Future<void>> _sidecarWriteChains = {};
@@ -53,12 +54,12 @@ class LocalStorageService {
     Directory? baseDirectory,
     Uuid? uuid,
     DatabaseFactory? sqliteDatabaseFactory,
-    bool enableSqlite = true,
+    bool? enableSqlite,
     DeviceVaultService? deviceVault,
   })  : _overrideBaseDir = baseDirectory,
         _uuid = uuid ?? const Uuid(),
         _sqliteDatabaseFactory = sqliteDatabaseFactory,
-        _enableSqlite = enableSqlite,
+        _enableSqlite = enableSqlite ?? (sqliteDatabaseFactory != null),
         _deviceVault = deviceVault ??
             (baseDirectory == null ? DeviceVaultService() : null) {
     if (_overrideBaseDir != null && _shouldUseSqlite) {
@@ -812,6 +813,172 @@ class LocalStorageService {
     });
   }
 
+  /// Khôi phục một lần duy nhất toàn bộ sổ tay từ `chemnote.db` (v3.13–v3.15)
+  /// và `notebooks_legacy_backup/` về lại `notebooks/*.json` nguyên tử, sau đó
+  /// đổi tên cất gọn để SQLite không bao giờ bị mở lại và sổ đã xóa không tái xuất hiện.
+  Future<void> _rescueSqliteAndLegacyBackupsToJsonIfNeeded() async {
+    try {
+      final root = await getRootDirectory();
+      final notebooksDir =
+          Directory('${root.path}${Platform.pathSeparator}notebooks');
+
+      // Bước A: Cứu toàn bộ sổ tay từ chemnote.db (nếu tồn tại) sang notebooks/*.json rồi nghỉ hưu file DB.
+      final dbFile = File('${root.path}${Platform.pathSeparator}chemnote.db');
+      if (await dbFile.exists() &&
+          !kIsWeb &&
+          (_sqliteDatabaseFactory != null ||
+              Platform.isAndroid ||
+              Platform.isIOS)) {
+        SqliteNotebookStore? tempStore;
+        bool rescuedCleanly = false;
+        try {
+          tempStore = SqliteNotebookStore(
+            dbPath: dbFile.path,
+            databaseFactoryOverride: _sqliteDatabaseFactory,
+          );
+          final rescued = await tempStore.loadAllNotebooks();
+          final existingList = await notebooksDir.exists()
+              ? await _loadNotebooksFromDirectory(notebooksDir)
+              : <Notebook>[];
+          final existingById = <String, Notebook>{
+            for (final nb in existingList) nb.id: nb,
+          };
+          for (final nb in rescued) {
+            final existing = existingById[nb.id];
+            if (existing == null ||
+                nb.updatedAt.isAfter(existing.updatedAt) ||
+                nb.pages.length > existing.pages.length) {
+              await _writeNotebookJsonFile(nb);
+              existingById[nb.id] = nb;
+            }
+          }
+          rescuedCleanly = true;
+        } catch (e) {
+          debugPrint(
+            '[LocalStorageService] SQLite rollback rescue error (non-fatal): $e',
+          );
+        } finally {
+          try {
+            await tempStore?.close();
+          } catch (_) {}
+        }
+
+        if (rescuedCleanly) {
+          try {
+            final retiredFile = File(
+              '${root.path}${Platform.pathSeparator}chemnote.db.retired_backup',
+            );
+            if (await retiredFile.exists()) {
+              await retiredFile.delete();
+            }
+            try {
+              await dbFile.rename(retiredFile.path);
+            } catch (_) {
+              await dbFile.copy(retiredFile.path);
+              if (await dbFile.exists()) {
+                await dbFile.delete();
+              }
+            }
+            for (final suffix in const ['-wal', '-shm']) {
+              final sidecar = File('${dbFile.path}$suffix');
+              if (await sidecar.exists()) {
+                try {
+                  await sidecar.delete();
+                } catch (_) {}
+              }
+            }
+          } catch (e) {
+            debugPrint(
+              '[LocalStorageService] Failed retiring chemnote.db after rescue: $e',
+            );
+          }
+        }
+      }
+
+      // Bước B: Cứu các tệp còn trong notebooks_legacy_backup/ sang notebooks/*.json rồi lưu trữ gọn.
+      final backupDir = Directory(
+        '${root.path}${Platform.pathSeparator}notebooks_legacy_backup',
+      );
+      if (await backupDir.exists()) {
+        try {
+          final existingList = await notebooksDir.exists()
+              ? await _loadNotebooksFromDirectory(notebooksDir)
+              : <Notebook>[];
+          final existingById = <String, Notebook>{
+            for (final nb in existingList) nb.id: nb,
+          };
+          final backupNotebooks = await _loadNotebooksFromDirectory(backupDir);
+          for (final nb in backupNotebooks) {
+            final existing = existingById[nb.id];
+            if (existing == null || nb.updatedAt.isAfter(existing.updatedAt)) {
+              await _writeNotebookJsonFile(nb);
+              existingById[nb.id] = nb;
+            }
+          }
+          final archivedDir = Directory(
+            '${root.path}${Platform.pathSeparator}notebooks_legacy_backup_archived',
+          );
+          if (await archivedDir.exists()) {
+            final entries = await backupDir.list().toList();
+            for (final entity in entries.whereType<File>()) {
+              final name = entity.uri.pathSegments.isNotEmpty
+                  ? entity.uri.pathSegments.last
+                  : '';
+              if (name.isEmpty) continue;
+              final dst = File(
+                '${archivedDir.path}${Platform.pathSeparator}$name',
+              );
+              try {
+                if (await dst.exists()) {
+                  await dst.delete();
+                }
+                await entity.rename(dst.path);
+              } catch (_) {
+                try {
+                  await entity.copy(dst.path);
+                  await entity.delete();
+                } catch (_) {}
+              }
+            }
+            try {
+              await backupDir.delete(recursive: true);
+            } catch (_) {}
+          } else {
+            try {
+              await backupDir.rename(archivedDir.path);
+            } catch (_) {
+              await archivedDir.create(recursive: true);
+              final entries = await backupDir.list().toList();
+              for (final entity in entries.whereType<File>()) {
+                final name = entity.uri.pathSegments.isNotEmpty
+                    ? entity.uri.pathSegments.last
+                    : '';
+                if (name.isEmpty) continue;
+                try {
+                  await entity.copy(
+                    '${archivedDir.path}${Platform.pathSeparator}$name',
+                  );
+                  await entity.delete();
+                } catch (_) {}
+              }
+              try {
+                await backupDir.delete(recursive: true);
+              } catch (_) {}
+            }
+          }
+        } catch (e) {
+          debugPrint(
+            '[LocalStorageService] Legacy backup rollback rescue error: $e',
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('[LocalStorageService] Rollback rescue error: $e');
+    } finally {
+      _rollbackRescueChecked = true;
+    }
+  }
+
   Future<List<Notebook>> loadNotebooks() async {
     final store = await _getSqliteStore();
     if (store != null) {
@@ -893,6 +1060,9 @@ class LocalStorageService {
           '[LocalStorageService] SQLite loadAllNotebooks failed, falling back to JSON/backup: $e',
         );
       }
+    }
+    if (!_shouldUseSqlite && !_rollbackRescueChecked) {
+      await _rescueSqliteAndLegacyBackupsToJsonIfNeeded();
     }
     final jsonNotebooks = await _loadNotebooksFromJsonFiles();
     if (jsonNotebooks.isNotEmpty) return jsonNotebooks;
