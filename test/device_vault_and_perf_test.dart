@@ -433,7 +433,7 @@ void main() {
           );
           expect(await mirroredFile.exists(), isTrue);
           final beforeRaw = await mirroredFile.readAsString();
-          expect(beforeRaw, contains('vault://media/covers/cover_nomedia.png'));
+          expect(beforeRaw, contains('vault://covers/cover_nomedia.png'));
 
           // Tamper with in-memory title while keeping same updatedAt -> fast-skip must NOT rewrite disk file
           final sameTimestampNb = nb.copyWith(title: 'Should Be Skipped');
