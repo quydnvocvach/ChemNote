@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
 import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
 
 import 'google_oauth_config.dart';
 
@@ -60,12 +63,17 @@ class GoogleAuthService {
     GoogleOAuthConfig? config,
     FlutterSecureStorage? secureStorage,
     http.Client? httpClient,
+    Directory? sessionFallbackDir,
+    bool? enableFileFallback,
   })  : _storage = secureStorage ?? const FlutterSecureStorage(),
         _config = config ??
             GoogleOAuthConfig(
               secureStorage: secureStorage ?? const FlutterSecureStorage(),
             ),
-        _httpClient = httpClient ?? http.Client();
+        _httpClient = httpClient ?? http.Client(),
+        _sessionFallbackDir = sessionFallbackDir,
+        _enableFileFallback = enableFileFallback ??
+            (!kIsWeb && (sessionFallbackDir != null || secureStorage == null));
 
   static const String _kAccessToken = 'chemnote_oauth_access_token';
   static const String _kRefreshToken = 'chemnote_oauth_refresh_token';
@@ -76,6 +84,8 @@ class GoogleAuthService {
   final GoogleOAuthConfig _config;
   final FlutterSecureStorage _storage;
   final http.Client _httpClient;
+  final Directory? _sessionFallbackDir;
+  final bool _enableFileFallback;
 
   static const Duration _refreshTimeout = Duration(seconds: 15);
   static const Duration _refreshRetryDelay = Duration(milliseconds: 600);
@@ -99,31 +109,44 @@ class GoogleAuthService {
   bool get needsReauth => _needsReauth;
   String? get lastAuthError => _lastAuthError;
 
-  /// Khôi phục phiên đăng nhập đã lưu từ Secure Storage khi khởi động ứng dụng.
+  /// Khôi phục phiên đăng nhập đã lưu từ Secure Storage (tự dự phòng bằng `.auth_session.json`
+  /// nội bộ trong sandbox ứng dụng nếu HarmonyOS/Android KeyStore bị reset sau khi cập nhật APK).
   Future<AuthUser?> loadSavedSession() async {
     try {
-      final userRaw = await _storage.read(key: _kUserProfile);
-      if (userRaw == null || userRaw.isEmpty) {
-        _currentUser = null;
-        return null;
+      String? userRaw;
+      try {
+        userRaw = await _storage.read(key: _kUserProfile);
+      } catch (_) {
+        userRaw = null;
       }
 
-      final userMap = jsonDecode(userRaw) as Map<String, dynamic>;
-      _currentUser = AuthUser.fromJson(userMap);
-      _accessToken = await _storage.read(key: _kAccessToken);
-      _refreshToken = await _storage.read(key: _kRefreshToken);
+      if (userRaw != null && userRaw.isNotEmpty) {
+        final userMap = jsonDecode(userRaw) as Map<String, dynamic>;
+        _currentUser = AuthUser.fromJson(userMap);
+        _accessToken = await _storage.read(key: _kAccessToken);
+        _refreshToken = await _storage.read(key: _kRefreshToken);
 
-      final expiryStr = await _storage.read(key: _kExpiresAt);
-      if (expiryStr != null && expiryStr.isNotEmpty) {
-        _expiresAt = DateTime.tryParse(expiryStr);
+        final expiryStr = await _storage.read(key: _kExpiresAt);
+        if (expiryStr != null && expiryStr.isNotEmpty) {
+          _expiresAt = DateTime.tryParse(expiryStr);
+        }
+
+        _needsReauth = false;
+        _lastAuthError = null;
+        unawaited(_seedFallbackFileIfMissing());
+        return _currentUser;
       }
-
-      _needsReauth = false;
-      _lastAuthError = null;
-      return _currentUser;
     } catch (_) {
+      // Nếu đọc Secure Storage lỗi (KeyStore reset), chuyển sang tệp dự phòng bên dưới.
+    }
+
+    final restoredFromFile = await _loadSessionFromFallbackFile();
+    if (restoredFromFile) {
       return _currentUser;
     }
+
+    _currentUser = null;
+    return null;
   }
 
   /// Đăng nhập Google bằng OAuth 2.0 + PKCE thông qua trình duyệt hệ thống
@@ -289,6 +312,7 @@ class GoogleAuthService {
       await _storage.delete(key: _kUserProfile);
       await _storage.delete(key: _kDemoMode);
     } catch (_) {}
+    await _deleteSessionFallbackFile();
   }
 
   /// Trả về access token còn hiệu lực; tự động làm mới bằng refresh_token nếu sắp hết hạn.
@@ -479,7 +503,19 @@ class GoogleAuthService {
     );
   }
 
-  Future<void> _persistSession() async {
+  Future<File?> _getSessionFallbackFile() async {
+    if (!_enableFileFallback || kIsWeb) return null;
+    try {
+      final Directory baseDir =
+          _sessionFallbackDir ?? await getApplicationDocumentsDirectory();
+      final dir = Directory('${baseDir.path}${Platform.pathSeparator}chemnote');
+      return File('${dir.path}${Platform.pathSeparator}.auth_session.json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeSecureStorageKeys() async {
     try {
       if (_currentUser != null) {
         await _storage.write(
@@ -504,6 +540,89 @@ class GoogleAuthService {
         );
       }
     } catch (_) {}
+  }
+
+  Future<void> _writeSessionFallbackFile() async {
+    if (_currentUser == null) return;
+    try {
+      final file = await _getSessionFallbackFile();
+      if (file == null) return;
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
+      final payload = jsonEncode(<String, dynamic>{
+        'userProfile': _currentUser!.toJson(),
+        'accessToken': _accessToken,
+        'refreshToken': _refreshToken,
+        'expiresAt': _expiresAt?.toIso8601String(),
+        'demoMode': _currentUser!.isDemoMode,
+      });
+      final tmp = File(
+        '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await tmp.writeAsString(payload, flush: true);
+        await tmp.rename(file.path);
+      } catch (_) {
+        await file.writeAsString(payload, flush: true);
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _seedFallbackFileIfMissing() async {
+    if (!_enableFileFallback || kIsWeb || _currentUser == null) return;
+    try {
+      final file = await _getSessionFallbackFile();
+      if (file == null || await file.exists()) return;
+      await _writeSessionFallbackFile();
+    } catch (_) {}
+  }
+
+  Future<bool> _loadSessionFromFallbackFile() async {
+    try {
+      final file = await _getSessionFallbackFile();
+      if (file == null || !await file.exists()) return false;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return false;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return false;
+      final userProfileRaw = decoded['userProfile'];
+      if (userProfileRaw is! Map<String, dynamic>) return false;
+      final user = AuthUser.fromJson(userProfileRaw);
+      if (user.email.trim().isEmpty) return false;
+
+      _currentUser = user;
+      _accessToken = decoded['accessToken'] as String?;
+      _refreshToken = decoded['refreshToken'] as String?;
+      final expiryStr = decoded['expiresAt'] as String?;
+      _expiresAt = (expiryStr != null && expiryStr.isNotEmpty)
+          ? DateTime.tryParse(expiryStr)
+          : null;
+      _needsReauth = false;
+      _lastAuthError = null;
+      // Tự khôi phục ngược lại vào Secure Storage cho lần mở sau.
+      await _writeSecureStorageKeys();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _deleteSessionFallbackFile() async {
+    try {
+      final file = await _getSessionFallbackFile();
+      if (file != null && await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistSession() async {
+    await _writeSecureStorageKeys();
+    await _writeSessionFallbackFile();
   }
 
   /// Tạo chuỗi PKCE `code_verifier` ngẫu nhiên an toàn (RFC 7636).

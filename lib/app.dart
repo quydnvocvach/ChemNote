@@ -73,7 +73,9 @@ class _ChemNoteAppState extends State<ChemNoteApp> with WidgetsBindingObserver {
         state == AppLifecycleState.paused) {
       unawaited(_appState.flushPendingSaves(checkpoint: true));
     } else if (state == AppLifecycleState.resumed) {
-      unawaited(_appState.refreshDeviceVaultStatusAndRestore());
+      if (!_appState.isDeviceVaultConnected) {
+        unawaited(_appState.refreshDeviceVaultStatusAndRestore());
+      }
     }
   }
 

@@ -176,23 +176,22 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.0 with APK
+      - name: Publish Release v3.16.1 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.0
-          name: "ChemNote Pro v3.16.0 (Lưu trữ JSON nguyên tử siêu ổn định + Cứu dữ liệu 0% mất mát, APK Universal versionCode 5001 & Giữ nguyên 100% tính năng v3.13–v3.15)"
+          tag_name: v3.16.1
+          name: "ChemNote Pro v3.16.1 (Khởi động tức thì mượt như v3.12.1, hết lag 30s, không mất đăng nhập Google khi update & ảnh gần đây sạch đẹp)"
           body: |
-            ### ChemNote Pro v3.16.0
-            - **Quay lại cơ chế lưu trữ JSON nguyên tử từng sổ (`notebooks/*.json` + `compute` luồng nền) siêu ổn định như v3.12.1:**
-              - Mặc định không còn mở SQLite trong quá trình sử dụng hàng ngày, chấm dứt triệt để mọi lỗi tương thích SQLite trên Android/HarmonyOS.
-              - **Tự động cứu dữ liệu 1 lần không mất mát (0% data loss):** Khi mở v3.16.0 lần đầu, ứng dụng tự động đọc toàn bộ sổ từ `chemnote.db` và `notebooks_legacy_backup/`, ghi an toàn về `notebooks/*.json` (luôn ưu tiên bản mới nhất / nhiều trang nhất), sau đó lưu trữ bản sao dự phòng `chemnote.db.retired_backup` và dọn sạch `-wal`/`-shm`.
-            - **Quay lại bản APK Universal chuẩn (`flutter build apk --release`, `versionCode 5001`):**
-              - Đảm bảo tương thích tuyệt đối trên mọi máy Huawei HarmonyOS và Android, hỗ trợ **cài đè trực tiếp siêu mượt** lên tất cả các bản v3.14.1 / v3.14.2 / v3.15.0 trước đó mà không bị lỗi hạ cấp `versionCode`.
-            - **Giữ nguyên 100% toàn bộ tính năng và tối ưu từ v3.13–v3.15:**
-              - Đặt & đổi tên từng trang trong Danh sách trang; lưới trang `PageGridThumbnail` cuộn mượt 144Hz; nút mũi tên Undo hoàn tác PDF & bảo vệ cử chỉ chạm 2 ngón cho PDF/Ảnh.
-              - Thanh cuộn cạnh phải tự thu gọn siêu mảnh `6×44px` chống chạm nhầm & ghi nhớ vị trí thanh bút yêu thích (`QuickPenFavoritesDock`).
-              - Trình tải cập nhật đa luồng 6 kết nối + cài đặt 1 chạm ngay trong ứng dụng; Kho lưu trữ bền vững trên máy **Device Vault (`Documents/ChemNote/Vault`)** tự khôi phục sổ & hình nền khi xóa cài lại app.
-              - Tắt Impeller Vulkan (`EnableImpeller=false`, dùng Skia OpenGL ES 144Hz trên GPU Huawei Maleoon 910), khởi động tức thì chống màn hình đen, Background Isolate cho đồng bộ Google Drive & tự xả RAM chống văng app.
+            ### ChemNote Pro v3.16.1
+            - **Khởi động tức thì & Hết hẳn hiện tượng lag 30 giây sau khi mở/quay lại app:**
+              - Nạp sẵn danh sách sổ cục bộ ngay trước khung hình đầu tiên (`await appState.loadAll()`, timeout an toàn `8s`) — mở app thấy ngay toàn bộ sổ tay, không còn màn hình trống số `0` quay vòng tròn.
+              - Gỡ bỏ thao tác quét & sao lưu toàn bộ Device Vault lặp lại trên mỗi lần khởi động hoặc quay lại ứng dụng (`resumed`), đồng thời bỏ qua ghi lại các sổ chưa thay đổi — hết hẳn lag 30 giây sau khi mở app.
+            - **Khôi phục bộ dựng hình GPU mặc định siêu mượt như `v3.12.1`:**
+              - Gỡ bỏ cờ `EnableImpeller=false` để khôi phục pipeline dựng hình 144Hz chuẩn như bản v3.12.1 kết hợp lưu trữ JSON nguyên tử siêu ổn định (`notebooks/*.json`).
+            - **Chống đăng xuất tài khoản Google Drive khi cập nhật APK trên HarmonyOS:**
+              - Bổ sung bản lưu dự phòng phiên đăng nhập nội bộ trong vùng riêng tư của app (`.auth_session.json`) và nâng timeout đọc phiên lên `12s` — tự động khôi phục tài khoản & token ngay cả khi Android/HarmonyOS KeyStore bị reset sau khi cài đè APK mới.
+            - **Sửa triệt để ô đen & ảnh nội bộ tràn vào `Ảnh gần đây`:**
+              - Tự động tạo tệp `.nomedia` trong `Documents/ChemNote/Vault` và `Vault/media/`, lọc bỏ ảnh trong thư mục Vault khỏi `Ảnh gần đây` (`queryRecentImages`), đồng thời ghép nền trắng cho ảnh PNG trong suốt trước khi nén JPEG (`thumb_v3_`) — hết hẳn ô đen/ảnh lỗi khi chèn ảnh.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

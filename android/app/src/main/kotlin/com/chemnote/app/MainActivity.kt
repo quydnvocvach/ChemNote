@@ -676,10 +676,16 @@ class MainActivity : FlutterActivity() {
     private fun queryRecentImages(limit: Int): List<Map<String, String>> {
         val output = mutableListOf<Map<String, String>>()
         val thumbDir = File(cacheDir, "recent_thumbs").apply { mkdirs() }
-        val projection = arrayOf(
+        @Suppress("DEPRECATION")
+        val projectionList = mutableListOf(
             MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DATE_ADDED
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DATA
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projectionList.add(MediaStore.Images.Media.RELATIVE_PATH)
+        }
+        val projection = projectionList.toTypedArray()
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
 
         try {
@@ -691,13 +697,29 @@ class MainActivity : FlutterActivity() {
                 sortOrder
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                @Suppress("DEPRECATION")
+                val dataCol = cursor.getColumnIndex(MediaStore.Images.Media.DATA)
+                val relPathCol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Images.Media.RELATIVE_PATH)
+                } else {
+                    -1
+                }
                 while (cursor.moveToNext() && output.size < limit) {
+                    val dataPath = if (dataCol >= 0) (cursor.getString(dataCol) ?: "") else ""
+                    val relPath = if (relPathCol >= 0) (cursor.getString(relPathCol) ?: "") else ""
+                    val combinedLower = "$dataPath|$relPath".lowercase(Locale.US)
+                    if (combinedLower.contains("chemnote/vault") ||
+                        combinedLower.contains("chemnote/backup") ||
+                        combinedLower.contains(".nomedia")
+                    ) {
+                        continue
+                    }
                     val id = cursor.getLong(idCol)
                     val contentUri = ContentUris.withAppendedId(
                         MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                         id
                     )
-                    val thumbFile = File(thumbDir, "thumb_v2_$id.jpg")
+                    val thumbFile = File(thumbDir, "thumb_v3_$id.jpg")
                     if (!thumbFile.exists() || thumbFile.length() == 0L) {
                         generateThumbnail(contentUri, thumbFile, 380)
                     }
@@ -733,16 +755,32 @@ class MainActivity : FlutterActivity() {
                 sampleSize *= 2
             }
 
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
             val bitmap = contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return
 
+            var flatBmp: Bitmap? = null
             try {
+                if (bitmap.width <= 0 || bitmap.height <= 0) return
+                // Ghép lên nền trắng trước khi nén JPEG để ảnh PNG trong suốt không bị biến thành ô đen.
+                val outBmp = Bitmap.createBitmap(
+                    bitmap.width,
+                    bitmap.height,
+                    Bitmap.Config.RGB_565
+                )
+                flatBmp = outBmp
+                val canvas = Canvas(outBmp)
+                canvas.drawColor(Color.WHITE)
+                canvas.drawBitmap(bitmap, 0f, 0f, null)
                 FileOutputStream(outFile).use { fos ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                    outBmp.compress(Bitmap.CompressFormat.JPEG, 82, fos)
                 }
             } finally {
+                flatBmp?.recycle()
                 bitmap.recycle()
             }
         } catch (_: Exception) {}

@@ -18,10 +18,16 @@ Future<void> main() async {
     SystemUiMode.manual,
     overlays: const [SystemUiOverlay.bottom],
   );
-  PaintingBinding.instance.imageCache.maximumSize = 120;
-  PaintingBinding.instance.imageCache.maximumSizeBytes = 80 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 160;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 100 << 20;
 
   final appState = AppState();
+  try {
+    await appState.loadAll().timeout(const Duration(seconds: 8));
+  } catch (e) {
+    debugPrint('ChemNote appState.loadAll error: $e');
+  }
+
   final syncManager = SyncManager(appState: appState);
 
   runApp(
@@ -31,15 +37,10 @@ Future<void> main() async {
     ),
   );
 
-  unawaited(_bootstrapApp(appState, syncManager));
+  unawaited(_initSyncSafely(syncManager));
 }
 
-Future<void> _bootstrapApp(AppState appState, SyncManager syncManager) async {
-  try {
-    await appState.loadAll();
-  } catch (e) {
-    debugPrint('ChemNote appState.loadAll error: $e');
-  }
+Future<void> _initSyncSafely(SyncManager syncManager) async {
   try {
     await syncManager.initialize();
   } catch (e) {

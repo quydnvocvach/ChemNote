@@ -184,7 +184,7 @@ class SyncManager extends ChangeNotifier {
     try {
       await _authService
           .loadSavedSession()
-          .timeout(const Duration(seconds: 4));
+          .timeout(const Duration(seconds: 12));
     } catch (_) {}
     try {
       final savedSyncIso = await _secureStorage

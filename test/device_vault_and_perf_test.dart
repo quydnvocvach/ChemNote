@@ -373,5 +373,94 @@ void main() {
         }
       },
     );
+
+    test(
+      'Test 4: DeviceVaultService creates .nomedia in both <vaultDir> and <vaultDir>/media and fast-skips unchanged notebooks',
+      () async {
+        final tempLocal =
+            Directory.systemTemp.createTempSync('chemnote_vault_nomedia_loc_');
+        final tempVault =
+            Directory.systemTemp.createTempSync('chemnote_vault_nomedia_vlt_');
+
+        try {
+          final vault = DeviceVaultService(overrideVaultDir: tempVault);
+          final now = DateTime.utc(2026, 12, 12, 11, 20);
+
+          // Create a synthetic cover image inside tempLocal so media/ mirroring runs
+          final coverFile = File(
+            '${tempLocal.path}${Platform.pathSeparator}covers${Platform.pathSeparator}cover_nomedia.png',
+          );
+          await coverFile.parent.create(recursive: true);
+          await coverFile.writeAsBytes(
+            _makeSyntheticBytes([0x89, 0x50, 0x4E, 0x47], 128, 7),
+            flush: true,
+          );
+
+          final nb = Notebook(
+            id: 'nb-nomedia-1',
+            title: 'Hóa Phân Tích (NoMedia)',
+            customCoverImagePath: coverFile.path,
+            pages: [
+              NotePage(
+                id: 'nm-p0',
+                index: 0,
+                templateType: PaperTemplateType.sageRibbon,
+                paperColor: PaperColorType.cream,
+                strokes: [_makeStroke('nm-s0')],
+                updatedAt: now,
+              ),
+            ],
+            createdAt: now,
+            updatedAt: now,
+          );
+
+          await vault.mirrorNotebook(nb, tempLocal);
+          await vault.flush();
+
+          // Verify .nomedia exists in BOTH <vaultDir>/.nomedia and <vaultDir>/media/.nomedia
+          final rootNoMedia = File(
+            '${tempVault.path}${Platform.pathSeparator}.nomedia',
+          );
+          final mediaNoMedia = File(
+            '${tempVault.path}${Platform.pathSeparator}media${Platform.pathSeparator}.nomedia',
+          );
+          expect(await rootNoMedia.exists(), isTrue);
+          expect(await mediaNoMedia.exists(), isTrue);
+
+          // Verify mirrored notebook exists and a repeat call with unchanged updatedAt skips rewriting
+          final mirroredFile = File(
+            '${tempVault.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${nb.id}.json',
+          );
+          expect(await mirroredFile.exists(), isTrue);
+          final beforeRaw = await mirroredFile.readAsString();
+          expect(beforeRaw, contains('vault://media/covers/cover_nomedia.png'));
+
+          // Tamper with in-memory title while keeping same updatedAt -> fast-skip must NOT rewrite disk file
+          final sameTimestampNb = nb.copyWith(title: 'Should Be Skipped');
+          await vault.mirrorNotebook(sameTimestampNb, tempLocal);
+          await vault.flush();
+          expect(await mirroredFile.readAsString(), beforeRaw);
+
+          // Newer updatedAt -> MUST rewrite disk file
+          final newerNb = nb.copyWith(
+            title: 'Hóa Phân Tích (Đã Cập Nhật)',
+            updatedAt: now.add(const Duration(seconds: 5)),
+          );
+          await vault.mirrorNotebook(newerNb, tempLocal);
+          await vault.flush();
+          expect(
+            await mirroredFile.readAsString(),
+            contains('Hóa Phân Tích (Đã Cập Nhật)'),
+          );
+        } finally {
+          if (await tempLocal.exists()) {
+            await tempLocal.delete(recursive: true);
+          }
+          if (await tempVault.exists()) {
+            await tempVault.delete(recursive: true);
+          }
+        }
+      },
+    );
   });
 }

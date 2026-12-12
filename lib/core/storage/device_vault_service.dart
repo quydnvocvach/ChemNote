@@ -69,6 +69,7 @@ class DeviceVaultService {
   final Future<String?> Function()? _vaultPathResolver;
 
   final Map<String, Future<void>> _writeChains = {};
+  final Map<String, DateTime> _lastMirroredUpdatedAt = {};
   int _tmpSeq = 0;
 
   DeviceVaultService({
@@ -110,12 +111,27 @@ class DeviceVaultService {
     return dir != null;
   }
 
+  Future<void> _ensureNoMediaFile(Directory dir) async {
+    try {
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      final noMedia = File('${dir.path}${Platform.pathSeparator}.nomedia');
+      if (!await noMedia.exists()) {
+        await noMedia.writeAsString('', flush: true);
+      }
+    } catch (_) {
+      // Bỏ qua an toàn nếu hệ thống tệp chỉ đọc hoặc đang bị khóa tạm thời.
+    }
+  }
+
   Future<Directory?> resolveVaultDirectory() async {
     if (_overrideVaultDir != null) {
       try {
         if (!await _overrideVaultDir.exists()) {
           await _overrideVaultDir.create(recursive: true);
         }
+        await _ensureNoMediaFile(_overrideVaultDir);
         return _overrideVaultDir;
       } catch (_) {
         return null;
@@ -135,6 +151,7 @@ class DeviceVaultService {
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
+      await _ensureNoMediaFile(dir);
       return dir;
     } catch (_) {
       return null;
@@ -241,8 +258,12 @@ class DeviceVaultService {
     if (relPath == null) return rawPath;
 
     if (await srcFile.exists()) {
+      final mediaDir = Directory(
+        '${vaultDir.path}${Platform.pathSeparator}media',
+      );
+      await _ensureNoMediaFile(mediaDir);
       final dstFile = File(
-        '${vaultDir.path}${Platform.pathSeparator}media${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}',
+        '${mediaDir.path}${Platform.pathSeparator}${relPath.replaceAll('/', Platform.pathSeparator)}',
       );
       try {
         await _copyFileIfChanged(srcFile, dstFile);
@@ -467,11 +488,32 @@ class DeviceVaultService {
     );
   }
 
-  Future<void> mirrorNotebook(Notebook notebook, Directory localRoot) {
+  Future<void> mirrorNotebook(
+    Notebook notebook,
+    Directory localRoot, {
+    bool force = false,
+  }) {
     return _enqueueWrite('nb_${notebook.id}', () async {
       try {
         final vaultDir = await resolveVaultDirectory();
         if (vaultDir == null) return;
+        final target = File(
+          '${vaultDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${notebook.id}.json',
+        );
+        if (!force && await target.exists()) {
+          final lastMirrored = _lastMirroredUpdatedAt[notebook.id];
+          if (lastMirrored != null &&
+              !notebook.updatedAt.isAfter(lastMirrored)) {
+            return;
+          }
+          final stat = await target.stat();
+          if (stat.modified.isAfter(
+            notebook.updatedAt.add(const Duration(seconds: 2)),
+          )) {
+            _lastMirroredUpdatedAt[notebook.id] = notebook.updatedAt;
+            return;
+          }
+        }
         final portable = await _rewriteNotebookForVault(
           notebook,
           localRoot,
@@ -492,10 +534,8 @@ class DeviceVaultService {
         } else {
           encoded = _encodeVaultNotebookJson(portable);
         }
-        final target = File(
-          '${vaultDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${notebook.id}.json',
-        );
         await _atomicWriteString(target, encoded);
+        _lastMirroredUpdatedAt[notebook.id] = notebook.updatedAt;
       } catch (e) {
         debugPrint(
           '[DeviceVaultService] mirrorNotebook(${notebook.id}) skipped: $e',
@@ -505,8 +545,10 @@ class DeviceVaultService {
   }
 
   Future<void> deleteMirroredNotebook(String notebookId) {
+    _lastMirroredUpdatedAt.remove(notebookId);
     return _enqueueWrite('nb_$notebookId', () async {
       try {
+        _lastMirroredUpdatedAt.remove(notebookId);
         final vaultDir = await resolveVaultDirectory();
         if (vaultDir == null) return;
         final target = File(

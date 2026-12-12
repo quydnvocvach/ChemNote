@@ -1003,7 +1003,7 @@ class AppState extends ChangeNotifier {
       }
 
       // Kiểm tra Kho sao lưu bền vững trên máy (Documents/ChemNote/Vault):
-      // tự khôi phục ngay sổ tay & kho hình nền nếu mới xóa app cài lại, và nhân bản nhẹ dữ liệu hiện có.
+      // chỉ tự khôi phục khi cục bộ đang trống (sau khi xóa cài lại app), KHÔNG sao lưu lặp lại toàn bộ mỗi lần mở app.
       final vaultAvailable = await _storage.isDeviceVaultAvailable();
       _isDeviceVaultConnected = vaultAvailable;
       _deviceVaultPath =
@@ -1016,24 +1016,6 @@ class AppState extends ChangeNotifier {
             localPenPrefsWasEmpty: penPrefs.isEmpty,
           );
           _lastVaultRestoredCount = restored.notebooksRestored;
-        }
-        if (_notebooks.isNotEmpty ||
-            _folders.isNotEmpty ||
-            _customCoverPaths.isNotEmpty ||
-            _randomCoverPaths.isNotEmpty ||
-            _favoritePens.isNotEmpty ||
-            _customStickers.isNotEmpty) {
-          unawaited(
-            _storage.backupAllToDeviceVault(
-              notebooks: List<Notebook>.from(_notebooks),
-              folders: List<Folder>.from(_folders),
-              favoritePens: List<PenPreset>.from(_favoritePens),
-              customCovers: List<String>.from(_customCoverPaths),
-              randomCovers: List<String>.from(_randomCoverPaths),
-              customStickers: List<String>.from(_customStickers),
-              penPrefs: _buildPenPrefsMap(),
-            ),
-          );
         }
       }
     } finally {
@@ -1161,10 +1143,11 @@ class AppState extends ChangeNotifier {
     return granted;
   }
 
-  /// Kiểm tra lại trạng thái quyền Device Vault (khi quay lại từ Cài đặt hệ thống):
-  /// nếu vừa được cấp quyền sẽ tự khôi phục sổ & hình nền còn thiếu và sao lưu dữ liệu hiện có.
+  /// Kiểm tra lại trạng thái quyền Device Vault (khi quay lại từ Cài đặt hệ thống hoặc bấm nút trong Cài đặt):
+  /// chỉ chạy sao lưu toàn bộ khi vừa kết nối lần đầu (`!wasConnected && nowConnected`) hoặc `forceBackup == true`.
   Future<({int notebooksRestored, int coversRestored})>
-      refreshDeviceVaultStatusAndRestore() async {
+      refreshDeviceVaultStatusAndRestore({bool forceBackup = false}) async {
+    final bool wasConnected = _isDeviceVaultConnected;
     final vaultAvailable = await _storage.isDeviceVaultAvailable();
     final vaultPath =
         vaultAvailable ? await _storage.getDeviceVaultPath() : null;
@@ -1186,12 +1169,14 @@ class AppState extends ChangeNotifier {
     );
     _lastVaultRestoredCount = restored.notebooksRestored;
 
-    if (_notebooks.isNotEmpty ||
-        _folders.isNotEmpty ||
-        _customCoverPaths.isNotEmpty ||
-        _randomCoverPaths.isNotEmpty ||
-        _favoritePens.isNotEmpty ||
-        _customStickers.isNotEmpty) {
+    final bool shouldBackupAll = (!wasConnected && vaultAvailable) || forceBackup;
+    if (shouldBackupAll &&
+        (_notebooks.isNotEmpty ||
+            _folders.isNotEmpty ||
+            _customCoverPaths.isNotEmpty ||
+            _randomCoverPaths.isNotEmpty ||
+            _favoritePens.isNotEmpty ||
+            _customStickers.isNotEmpty)) {
       unawaited(
         _storage.backupAllToDeviceVault(
           notebooks: List<Notebook>.from(_notebooks),
