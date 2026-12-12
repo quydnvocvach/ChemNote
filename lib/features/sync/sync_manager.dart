@@ -826,6 +826,7 @@ class SyncManager extends ChangeNotifier {
               remoteAssetNames: remoteAssetNames,
             );
             uploadedCount++;
+            await Future<void>.delayed(const Duration(milliseconds: 16));
           }
           continue;
         }
@@ -870,6 +871,7 @@ class SyncManager extends ChangeNotifier {
             remoteAssetNames: remoteAssetNames,
           );
           uploadedCount++;
+          await Future<void>.delayed(const Duration(milliseconds: 16));
         } else if (resolution.winner == ConflictWinner.remote) {
           final hydrated = await _hydrateMissingAssets(
             resolution.resolvedNotebook,
@@ -891,6 +893,7 @@ class SyncManager extends ChangeNotifier {
           _pendingUploadIds.remove(freshLocal.id);
           _pendingSnapshots.remove(freshLocal.id);
           downloadedCount++;
+          await Future<void>.delayed(const Duration(milliseconds: 16));
         } else {
           // Nếu bản cục bộ chưa có PDF trên Drive và được phép xuất PDF, tải bù một lần.
           if (needsPdfBackfill) {
@@ -900,6 +903,7 @@ class SyncManager extends ChangeNotifier {
               remoteAssetNames: remoteAssetNames,
             );
             uploadedCount++;
+            await Future<void>.delayed(const Duration(milliseconds: 16));
           } else {
             await _appState?.updateNotebookSyncStatus(
               freshLocal.id,
@@ -940,6 +944,7 @@ class SyncManager extends ChangeNotifier {
         }
         await _appState?.upsertNotebookFromSync(hydrated);
         downloadedCount++;
+        await Future<void>.delayed(const Duration(milliseconds: 16));
       }
 
       await _setLastSyncedAt(DateTime.now());

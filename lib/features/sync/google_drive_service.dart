@@ -1,11 +1,22 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../../core/models/notebook.dart';
 import 'google_auth_service.dart';
+
+Notebook _decodeDownloadedNotebookBytes(Uint8List bytes) {
+  final jsonMap = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+  return Notebook.fromJson(jsonMap);
+}
+
+Uint8List _encodeNotebookUploadBytes(Notebook notebook) {
+  return Uint8List.fromList(utf8.encode(jsonEncode(notebook.toJson())));
+}
 
 /// Siêu dữ liệu của một tệp sổ tay `.chemnote.json` lưu trên Google Drive.
 class DriveNotebookMeta {
@@ -627,13 +638,26 @@ class GoogleDriveService {
         'parents': <String>[jsonFolderId],
     };
 
-    final payloadJson = jsonEncode(
-      notebook.copyWith(syncStatus: SyncStatus.synced).toJson(),
-    );
+    final notebookToUpload = notebook.copyWith(syncStatus: SyncStatus.synced);
+    final bool shouldOffloadEncode = !kIsWeb &&
+        (notebookToUpload.pages.length >= 2 ||
+            notebookToUpload.pages.any((p) => p.strokes.length >= 30));
+    Uint8List contentBytes;
+    if (shouldOffloadEncode) {
+      try {
+        contentBytes = await Isolate.run(
+          () => _encodeNotebookUploadBytes(notebookToUpload),
+        );
+      } catch (_) {
+        contentBytes = _encodeNotebookUploadBytes(notebookToUpload);
+      }
+    } else {
+      contentBytes = _encodeNotebookUploadBytes(notebookToUpload);
+    }
 
     return _multipartUploadBytes(
       metadata: metadata,
-      contentBytes: Uint8List.fromList(utf8.encode(payloadJson)),
+      contentBytes: contentBytes,
       contentMimeType: 'application/json; charset=UTF-8',
       existingFileId: existingFileId,
       errorLabel: 'sổ tay JSON "${notebook.title}"',
@@ -776,9 +800,20 @@ class GoogleDriveService {
       );
     }
 
-    final jsonMap =
-        jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-    return Notebook.fromJson(jsonMap).copyWith(
+    final Uint8List rawBytes = response.bodyBytes;
+    Notebook decoded;
+    if (!kIsWeb && rawBytes.length >= 32 * 1024) {
+      try {
+        decoded = await Isolate.run(
+          () => _decodeDownloadedNotebookBytes(rawBytes),
+        );
+      } catch (_) {
+        decoded = _decodeDownloadedNotebookBytes(rawBytes);
+      }
+    } else {
+      decoded = _decodeDownloadedNotebookBytes(rawBytes);
+    }
+    return decoded.copyWith(
       driveFileId: driveFileId,
       syncStatus: SyncStatus.synced,
     );

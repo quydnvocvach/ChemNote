@@ -21,6 +21,7 @@ import android.media.SoundPool
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.DocumentsContract
@@ -68,6 +69,7 @@ class MainActivity : FlutterActivity() {
         private const val REQ_READ_IMAGES = 4013
         private const val REQ_PICK_GALLERY = 4014
         private const val REQ_PICK_DOCUMENT = 4015
+        private const val REQ_VAULT_STORAGE = 4016
     }
 
     private var hardwareChannel: MethodChannel? = null
@@ -375,6 +377,15 @@ class MainActivity : FlutterActivity() {
                     "installApk" -> {
                         val path = call.argument<String>("path")
                         result.success(handleInstallApk(path))
+                    }
+                    "hasPersistentVaultPermission" -> {
+                        result.success(handleHasPersistentVaultPermission())
+                    }
+                    "requestPersistentVaultPermission" -> {
+                        result.success(handleRequestPersistentVaultPermission())
+                    }
+                    "getPersistentVaultRootPath" -> {
+                        result.success(handleGetPersistentVaultRootPath())
                     }
                     else -> result.notImplemented()
                 }
@@ -2481,6 +2492,72 @@ class MainActivity : FlutterActivity() {
             "launched"
         } catch (e: Exception) {
             "error:${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun handleHasPersistentVaultPermission(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Environment.isExternalStorageManager()
+            } else {
+                ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleRequestPersistentVaultPermission(): Boolean {
+        if (handleHasPersistentVaultPermission()) return true
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val launched = runCatching {
+                    val appIntent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(appIntent)
+                }.isSuccess
+                if (!launched) {
+                    runCatching {
+                        val fallbackIntent = Intent(
+                            Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(fallbackIntent)
+                    }
+                }
+                false
+            } else {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ),
+                    REQ_VAULT_STORAGE
+                )
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleGetPersistentVaultRootPath(): String? {
+        return try {
+            val docsDir = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOCUMENTS
+            )
+            File(docsDir, "ChemNote/Vault").absolutePath
+        } catch (_: Exception) {
+            null
         }
     }
 }

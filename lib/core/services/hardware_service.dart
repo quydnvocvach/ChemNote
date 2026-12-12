@@ -513,6 +513,49 @@ class HardwareService {
     }
   }
 
+  /// Kiểm tra quyền truy cập bộ nhớ bền vững (`Documents/ChemNote/Vault`) để giữ sổ & hình nền khi xóa app.
+  Future<bool> hasPersistentVaultPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final ok =
+          await _channel.invokeMethod<bool>('hasPersistentVaultPermission');
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Mở trang cấp quyền bộ nhớ bền vững (All Files Access trên Android 11+ / HarmonyOS).
+  Future<bool> requestPersistentVaultPermission() async {
+    if (kIsWeb) return false;
+    try {
+      final ok = await _channel
+          .invokeMethod<bool>('requestPersistentVaultPermission');
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// Lấy đường dẫn thư mục kho lưu trữ bền vững trên thiết bị (`/storage/emulated/0/Documents/ChemNote/Vault`).
+  Future<String?> getPersistentVaultRootPath() async {
+    if (kIsWeb) return null;
+    try {
+      final path =
+          await _channel.invokeMethod<String>('getPersistentVaultRootPath');
+      if (path == null || path.trim().isEmpty) return null;
+      return path.trim();
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Kích hoạt sự kiện gõ đúp bút giả lập phục vụ kiểm thử đơn vị.
   @visibleForTesting
   void emitStylusDoubleTapForTesting() {

@@ -13,6 +13,7 @@ import '../models/drawing_elements.dart';
 import '../models/folder.dart';
 import '../models/note_page.dart';
 import '../models/notebook.dart';
+import 'device_vault_service.dart';
 import 'sqlite_notebook_store.dart';
 
 String _serializeNotebookToJson(Notebook notebook) =>
@@ -36,12 +37,15 @@ class LocalStorageService {
   final Uuid _uuid;
   final DatabaseFactory? _sqliteDatabaseFactory;
   final bool _enableSqlite;
+  final DeviceVaultService? _deviceVault;
   SqliteNotebookStore? _sqliteStore;
   bool _sqliteUnavailable = false;
   bool _legacyMigrationChecked = false;
   final Map<String, Future<void>> _notebookWriteChains = {};
   final Map<String, int> _latestFullSaveSeq = {};
   final Map<String, Future<void>> _sidecarWriteChains = {};
+  final Map<String, Timer> _pendingVaultTimers = {};
+  final Map<String, Notebook> _pendingVaultNotebooks = {};
   int _notebookWriteSeq = 0;
   int _tmpWriteSeq = 0;
 
@@ -50,10 +54,13 @@ class LocalStorageService {
     Uuid? uuid,
     DatabaseFactory? sqliteDatabaseFactory,
     bool enableSqlite = true,
+    DeviceVaultService? deviceVault,
   })  : _overrideBaseDir = baseDirectory,
         _uuid = uuid ?? const Uuid(),
         _sqliteDatabaseFactory = sqliteDatabaseFactory,
-        _enableSqlite = enableSqlite {
+        _enableSqlite = enableSqlite,
+        _deviceVault = deviceVault ??
+            (baseDirectory == null ? DeviceVaultService() : null) {
     if (_overrideBaseDir != null && _shouldUseSqlite) {
       final dbPath =
           '${_overrideBaseDir.path}${Platform.pathSeparator}chemnote${Platform.pathSeparator}chemnote.db';
@@ -179,6 +186,148 @@ class LocalStorageService {
     }
   }
 
+  void _scheduleVaultNotebookMirror(Notebook notebook) {
+    final vault = _deviceVault;
+    if (vault == null) return;
+    Zone.root.run(() {
+      _pendingVaultNotebooks[notebook.id] = notebook;
+      _pendingVaultTimers[notebook.id]?.cancel();
+      _pendingVaultTimers[notebook.id] = Timer(
+        const Duration(milliseconds: 2000),
+        () {
+          _pendingVaultTimers.remove(notebook.id);
+          final pending = _pendingVaultNotebooks.remove(notebook.id);
+          if (pending == null) return;
+          unawaited(
+            getRootDirectory().then((root) {
+              return vault.mirrorNotebook(pending, root);
+            }).catchError((_) {}),
+          );
+        },
+      );
+    });
+  }
+
+  Future<void> flushVaultWrites() async {
+    final vault = _deviceVault;
+    if (vault == null) return;
+    final timers = _pendingVaultTimers.values.toList();
+    _pendingVaultTimers.clear();
+    for (final timer in timers) {
+      timer.cancel();
+    }
+    final pending = _pendingVaultNotebooks.values.toList();
+    _pendingVaultNotebooks.clear();
+    if (pending.isNotEmpty) {
+      try {
+        final root = await getRootDirectory();
+        for (final nb in pending) {
+          unawaited(vault.mirrorNotebook(nb, root));
+        }
+      } catch (_) {}
+    }
+    await vault.flush();
+  }
+
+  Future<void> checkpointWal() async {
+    await _sqliteStore?.checkpointWal();
+  }
+
+  Future<bool> isDeviceVaultAvailable() async {
+    final vault = _deviceVault;
+    if (vault == null) return false;
+    return vault.isAvailable();
+  }
+
+  Future<String?> getDeviceVaultPath() async {
+    final vault = _deviceVault;
+    if (vault == null) return null;
+    final dir = await vault.resolveVaultDirectory();
+    return dir?.path;
+  }
+
+  Future<VaultRestoreBundle?> restoreFromDeviceVault({
+    required Set<String> existingNotebookIds,
+    required bool restoreSidecars,
+  }) async {
+    final vault = _deviceVault;
+    if (vault == null) return null;
+    try {
+      final root = await getRootDirectory();
+      return await vault.loadAndRestoreMissingToLocal(
+        root,
+        existingNotebookIds: existingNotebookIds,
+        restoreSidecars: restoreSidecars,
+      );
+    } catch (e) {
+      debugPrint('[LocalStorageService] restoreFromDeviceVault failed: $e');
+      return null;
+    }
+  }
+
+  Future<void> backupAllToDeviceVault({
+    required List<Notebook> notebooks,
+    required List<Folder> folders,
+    required List<PenPreset> favoritePens,
+    required List<String> customCovers,
+    required List<String> randomCovers,
+    required List<String> customStickers,
+    required Map<String, dynamic> penPrefs,
+  }) async {
+    final vault = _deviceVault;
+    if (vault == null) return;
+    if (!await vault.isAvailable()) return;
+    try {
+      final root = await getRootDirectory();
+      if (folders.isNotEmpty) {
+        await vault.mirrorSidecarJson(
+          'folders.json',
+          folders.map((f) => f.toJson()).toList(),
+          root,
+        );
+      }
+      if (favoritePens.isNotEmpty) {
+        await vault.mirrorSidecarJson(
+          'favorite_pens.json',
+          favoritePens.map((p) => p.toJson()).toList(),
+          root,
+        );
+      }
+      if (penPrefs.isNotEmpty) {
+        await vault.mirrorSidecarJson('pen_prefs.json', penPrefs, root);
+      }
+      if (customCovers.isNotEmpty) {
+        await vault.mirrorSidecarJson(
+          'custom_covers.json',
+          customCovers,
+          root,
+          rewritePaths: true,
+        );
+      }
+      if (randomCovers.isNotEmpty) {
+        await vault.mirrorSidecarJson(
+          'random_covers.json',
+          randomCovers,
+          root,
+          rewritePaths: true,
+        );
+      }
+      if (customStickers.isNotEmpty) {
+        await vault.mirrorSidecarJson(
+          'custom_stickers.json',
+          customStickers,
+          root,
+          rewritePaths: true,
+        );
+      }
+      for (final nb in notebooks) {
+        await vault.mirrorNotebook(nb, root);
+      }
+    } catch (e) {
+      debugPrint('[LocalStorageService] backupAllToDeviceVault failed: $e');
+    }
+  }
+
   Future<void> close() async {
     await flushSidecarWrites();
     final store = _sqliteStore;
@@ -212,6 +361,7 @@ class LocalStorageService {
       );
     }
     await flushNotebookWrites();
+    await flushVaultWrites();
   }
 
   Future<void> _enqueueNotebookWrite(
@@ -238,7 +388,6 @@ class LocalStorageService {
         eagerError: false,
       );
     }
-    await _sqliteStore?.checkpointWal();
   }
 
   Future<void> _atomicWriteString(
@@ -356,8 +505,14 @@ class LocalStorageService {
   Future<void> saveFolders(List<Folder> folders) {
     return _enqueueSidecarWrite('folders', () async {
       final file = await _getFoldersFile();
-      final encoded = jsonEncode(folders.map((f) => f.toJson()).toList());
+      final payload = folders.map((f) => f.toJson()).toList();
+      final encoded = jsonEncode(payload);
       await _atomicWriteString(file, encoded, flush: true);
+      final vault = _deviceVault;
+      if (vault != null) {
+        final root = await getRootDirectory();
+        unawaited(vault.mirrorSidecarJson('folders.json', payload, root));
+      }
     });
   }
 
@@ -380,8 +535,16 @@ class LocalStorageService {
     return _enqueueSidecarWrite('favorite_pens', () async {
       try {
         final file = await _getFavoritePensFile();
-        final encoded = jsonEncode(pens.map((p) => p.toJson()).toList());
+        final payload = pens.map((p) => p.toJson()).toList();
+        final encoded = jsonEncode(payload);
         await _atomicWriteString(file, encoded, flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          final root = await getRootDirectory();
+          unawaited(
+            vault.mirrorSidecarJson('favorite_pens.json', payload, root),
+          );
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -406,6 +569,18 @@ class LocalStorageService {
       try {
         final file = await _getCustomStickersFile();
         await _atomicWriteString(file, jsonEncode(stickerPaths), flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          final root = await getRootDirectory();
+          unawaited(
+            vault.mirrorSidecarJson(
+              'custom_stickers.json',
+              stickerPaths,
+              root,
+              rewritePaths: true,
+            ),
+          );
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -430,6 +605,18 @@ class LocalStorageService {
       try {
         final file = await _getCustomCoversFile();
         await _atomicWriteString(file, jsonEncode(coverPaths), flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          final root = await getRootDirectory();
+          unawaited(
+            vault.mirrorSidecarJson(
+              'custom_covers.json',
+              coverPaths,
+              root,
+              rewritePaths: true,
+            ),
+          );
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -454,6 +641,18 @@ class LocalStorageService {
       try {
         final file = await _getRandomCoversFile();
         await _atomicWriteString(file, jsonEncode(coverPaths), flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          final root = await getRootDirectory();
+          unawaited(
+            vault.mirrorSidecarJson(
+              'random_covers.json',
+              coverPaths,
+              root,
+              rewritePaths: true,
+            ),
+          );
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -531,6 +730,11 @@ class LocalStorageService {
       try {
         final file = await _getPenPrefsFile();
         await _atomicWriteString(file, jsonEncode(prefs), flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          final root = await getRootDirectory();
+          unawaited(vault.mirrorSidecarJson('pen_prefs.json', prefs, root));
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -545,6 +749,10 @@ class LocalStorageService {
       try {
         final file = await _getBookContentFile(trimmed);
         await _atomicWriteString(file, jsonEncode(data), flush: true);
+        final vault = _deviceVault;
+        if (vault != null) {
+          unawaited(vault.mirrorBookContent(trimmed, data));
+        }
       } catch (_) {
         // Bỏ qua an toàn nếu chạy trên môi trường không có quyền ghi tệp.
       }
@@ -593,6 +801,10 @@ class LocalStorageService {
         final file = await _getBookContentFile(trimmed);
         if (await file.exists()) {
           await file.delete();
+        }
+        final vault = _deviceVault;
+        if (vault != null) {
+          unawaited(vault.deleteMirroredBookContent(trimmed));
         }
       } catch (_) {
         // Bỏ qua an toàn nếu tệp đã bị xóa trước đó.
@@ -781,17 +993,21 @@ class LocalStorageService {
           _latestFullSaveSeq.remove(notebook.id);
         }
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.upsertFullNotebook(notebook);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite saveNotebook failed (${notebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(notebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(notebook);
+        }
+        _scheduleVaultNotebookMirror(notebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -803,17 +1019,21 @@ class LocalStorageService {
     return _enqueueNotebookWrite(updatedNotebook.id, () async {
       try {
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.saveSinglePage(updatedNotebook, page);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite saveSinglePage failed (${updatedNotebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+        _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -829,17 +1049,21 @@ class LocalStorageService {
     return _enqueueNotebookWrite(updatedNotebook.id, () async {
       try {
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.appendPages(updatedNotebook, appendedPages);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite appendNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+        _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -855,17 +1079,21 @@ class LocalStorageService {
     return _enqueueNotebookWrite(updatedNotebook.id, () async {
       try {
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.deletePages(updatedNotebook, deletedPageIds);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite deleteNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+        _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -877,17 +1105,21 @@ class LocalStorageService {
     return _enqueueNotebookWrite(updatedNotebook.id, () async {
       try {
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.reorderPages(updatedNotebook);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite reorderNotebookPages failed (${updatedNotebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+        _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -921,17 +1153,21 @@ class LocalStorageService {
     return _enqueueNotebookWrite(updatedNotebook.id, () async {
       try {
         final store = await _getSqliteStore();
+        bool savedToSqlite = false;
         if (store != null) {
           try {
             await store.updateNotebookMetadataOnly(updatedNotebook);
-            return;
+            savedToSqlite = true;
           } catch (e) {
             debugPrint(
               '[LocalStorageService] SQLite saveNotebookMetadataOnly failed (${updatedNotebook.id}), falling back to JSON: $e',
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        if (!savedToSqlite) {
+          await _writeNotebookJsonFile(updatedNotebook);
+        }
+        _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -947,6 +1183,8 @@ class LocalStorageService {
   Future<void> deleteNotebookFile(String notebookId) {
     final opSeq = ++_notebookWriteSeq;
     _latestFullSaveSeq[notebookId] = opSeq;
+    _pendingVaultTimers.remove(notebookId)?.cancel();
+    _pendingVaultNotebooks.remove(notebookId);
     return _enqueueNotebookWrite(notebookId, () async {
       try {
         if (_latestFullSaveSeq[notebookId] == opSeq) {
@@ -973,6 +1211,13 @@ class LocalStorageService {
         );
         if (await backupFile.exists()) {
           await backupFile.delete();
+        }
+        // Xóa luôn bản sao trong Device Vault để sổ đã xóa vĩnh viễn không tái xuất hiện khi cài lại app.
+        _pendingVaultTimers.remove(notebookId)?.cancel();
+        _pendingVaultNotebooks.remove(notebookId);
+        final vault = _deviceVault;
+        if (vault != null) {
+          await vault.deleteMirroredNotebook(notebookId);
         }
       } catch (_) {
         // Bỏ qua an toàn nếu tệp hoặc thư mục đã bị xóa trước đó.

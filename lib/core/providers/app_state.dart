@@ -145,7 +145,15 @@ class AppState extends ChangeNotifier {
   final Set<String> _pendingViewportDirtyIds = {};
   int _libraryUiRevision = 0;
 
+  // Trạng thái Kho sao lưu bền vững trên thiết bị (Documents/ChemNote/Vault)
+  bool _isDeviceVaultConnected = false;
+  String? _deviceVaultPath;
+  int _lastVaultRestoredCount = 0;
+
   int get libraryUiRevision => _libraryUiRevision;
+  bool get isDeviceVaultConnected => _isDeviceVaultConnected;
+  String? get deviceVaultPath => _deviceVaultPath;
+  int get lastVaultRestoredCount => _lastVaultRestoredCount;
   bool get hasPendingSaves => _pendingSaveNotebooks.isNotEmpty;
   bool get hasPendingEditedSaves => _pendingSaveTriggerSync.isNotEmpty;
   void _bumpLibraryRevision() {
@@ -452,49 +460,163 @@ class AppState extends ChangeNotifier {
     _persistPrefsMap();
   }
 
+  Map<String, dynamic> _buildPenPrefsMap() {
+    return <String, dynamic>{
+      'lastPenTool': _lastPenTool.name,
+      'lastPenColorValue': _lastPenColorValue,
+      'lastPenWidth': _lastPenWidth,
+      'lastPenOpacity': _lastPenOpacity,
+      'lastPressureSensitivity': _lastPressureSensitivity,
+      'lastSmoothingEnabled': _lastSmoothingEnabled,
+      'lastSmoothingStrength': _lastSmoothingStrength,
+      'lastHighlighterColorValue': _lastHighlighterColorValue,
+      'lastHighlighterWidth': _lastHighlighterWidth,
+      'lastEraserRadius': _lastEraserRadius,
+      'quickPenColors': _quickPenColors,
+      'scrollSpeedMultiplier': _scrollSpeedMultiplier,
+      'foregroundSyncMinutes': _foregroundSyncMinutes,
+      'idleSyncDays': _idleSyncDays,
+      'wifiOnlySync': _wifiOnlySync,
+      'autoExportPdfOnSync': _autoExportPdfOnSync,
+      'randomCoverEnabled': _randomCoverEnabled,
+      'scribbleToErase': _scribbleToErase,
+      'holdToSnapShape': _holdToSnapShape,
+      'palmRejectionEnabled': _palmRejectionEnabled,
+      'verticalContinuousScroll': _verticalContinuousScroll,
+      'freePaperMovement': _freePaperMovement,
+      'zoomAdaptiveStroke': _zoomAdaptiveStroke,
+      'doubleTapToZoom': _doubleTapToZoom,
+      'quickGesturesEnabled': _quickGesturesEnabled,
+      'mPencilDoubleTapEraser': _mPencilDoubleTapEraser,
+      'keepScreenAwake': _keepScreenAwake,
+      'bookViewMode': _bookViewMode.storageValue,
+      'bookFlipSoundEnabled': _bookFlipSoundEnabled,
+      'bookFlipSoundVolume': _bookFlipSoundVolume,
+      'bookFlipSoundStyle': _bookFlipSoundStyle.storageValue,
+      'bookReadingTheme': _bookReadingTheme.storageValue,
+      'bookFontFamily': _bookFontFamily.storageValue,
+      'bookFontSize': _bookFontSize,
+      'bookLineHeight': _bookLineHeight,
+      'bookHorizontalMargin': _bookHorizontalMargin,
+      if (_favoritesDockTopFraction != null)
+        'favoritesDockTopFraction': _favoritesDockTopFraction,
+    };
+  }
+
+  void _applyPenPrefsMap(Map<String, dynamic> penPrefs) {
+    if (penPrefs.isEmpty) return;
+    _lastPenTool = toolTypeFromJson(penPrefs['lastPenTool']);
+    _lastPenColorValue =
+        (penPrefs['lastPenColorValue'] as num?)?.toInt() ?? _lastPenColorValue;
+    _lastPenWidth =
+        (penPrefs['lastPenWidth'] as num?)?.toDouble() ?? _lastPenWidth;
+    _lastPenOpacity =
+        (penPrefs['lastPenOpacity'] as num?)?.toDouble() ?? _lastPenOpacity;
+    _lastPressureSensitivity =
+        (penPrefs['lastPressureSensitivity'] as num?)?.toDouble() ??
+            _lastPressureSensitivity;
+    _lastSmoothingEnabled =
+        penPrefs['lastSmoothingEnabled'] as bool? ?? _lastSmoothingEnabled;
+    _lastSmoothingStrength =
+        (penPrefs['lastSmoothingStrength'] as num?)?.toDouble() ??
+            _lastSmoothingStrength;
+    _lastHighlighterColorValue =
+        (penPrefs['lastHighlighterColorValue'] as num?)?.toInt() ??
+            _lastHighlighterColorValue;
+    _lastHighlighterWidth =
+        (penPrefs['lastHighlighterWidth'] as num?)?.toDouble() ??
+            _lastHighlighterWidth;
+    _lastEraserRadius =
+        (penPrefs['lastEraserRadius'] as num?)?.toDouble() ??
+            _lastEraserRadius;
+    final rawColors = penPrefs['quickPenColors'] as List<dynamic>?;
+    if (rawColors != null && rawColors.isNotEmpty) {
+      _quickPenColors =
+          rawColors.whereType<num>().map((n) => n.toInt()).toList();
+    }
+    _scrollSpeedMultiplier =
+        ((penPrefs['scrollSpeedMultiplier'] as num?)?.toDouble() ??
+                _scrollSpeedMultiplier)
+            .clamp(1.0, 25.0)
+            .toDouble();
+    _foregroundSyncMinutes =
+        (penPrefs['foregroundSyncMinutes'] as num?)?.toInt() ??
+            _foregroundSyncMinutes;
+    _idleSyncDays =
+        (penPrefs['idleSyncDays'] as num?)?.toInt() ?? _idleSyncDays;
+    _wifiOnlySync = penPrefs['wifiOnlySync'] as bool? ?? _wifiOnlySync;
+    _autoExportPdfOnSync =
+        penPrefs['autoExportPdfOnSync'] as bool? ?? _autoExportPdfOnSync;
+    _randomCoverEnabled =
+        penPrefs['randomCoverEnabled'] as bool? ?? _randomCoverEnabled;
+    _scribbleToErase =
+        penPrefs['scribbleToErase'] as bool? ?? _scribbleToErase;
+    _holdToSnapShape =
+        penPrefs['holdToSnapShape'] as bool? ?? _holdToSnapShape;
+    _palmRejectionEnabled =
+        penPrefs['palmRejectionEnabled'] as bool? ?? _palmRejectionEnabled;
+    _verticalContinuousScroll =
+        penPrefs['verticalContinuousScroll'] as bool? ??
+            _verticalContinuousScroll;
+    _freePaperMovement =
+        penPrefs['freePaperMovement'] as bool? ?? _freePaperMovement;
+    _zoomAdaptiveStroke =
+        penPrefs['zoomAdaptiveStroke'] as bool? ?? _zoomAdaptiveStroke;
+    _doubleTapToZoom =
+        penPrefs['doubleTapToZoom'] as bool? ?? _doubleTapToZoom;
+    _quickGesturesEnabled =
+        penPrefs['quickGesturesEnabled'] as bool? ?? _quickGesturesEnabled;
+    _mPencilDoubleTapEraser = penPrefs['mPencilDoubleTapEraser'] as bool? ??
+        _mPencilDoubleTapEraser;
+    _keepScreenAwake =
+        penPrefs['keepScreenAwake'] as bool? ?? _keepScreenAwake;
+    if (penPrefs.containsKey('bookViewMode')) {
+      _bookViewMode = BookViewModeX.fromStorage(penPrefs['bookViewMode']);
+    }
+    _bookFlipSoundEnabled =
+        penPrefs['bookFlipSoundEnabled'] as bool? ?? _bookFlipSoundEnabled;
+    _bookFlipSoundVolume =
+        ((penPrefs['bookFlipSoundVolume'] as num?)?.toDouble() ??
+                _bookFlipSoundVolume)
+            .clamp(0.0, 1.0)
+            .toDouble();
+    if (penPrefs.containsKey('bookFlipSoundStyle')) {
+      _bookFlipSoundStyle =
+          BookFlipSoundStyleX.fromStorage(penPrefs['bookFlipSoundStyle']);
+    }
+    if (penPrefs.containsKey('bookReadingTheme')) {
+      _bookReadingTheme =
+          BookReadingThemeX.fromStorage(penPrefs['bookReadingTheme']);
+    }
+    if (penPrefs.containsKey('bookFontFamily')) {
+      _bookFontFamily =
+          BookFontFamilyX.fromStorage(penPrefs['bookFontFamily']);
+    }
+    _bookFontSize =
+        ((penPrefs['bookFontSize'] as num?)?.toDouble() ?? _bookFontSize)
+            .clamp(13.0, 28.0)
+            .toDouble();
+    _bookLineHeight =
+        ((penPrefs['bookLineHeight'] as num?)?.toDouble() ?? _bookLineHeight)
+            .clamp(1.2, 2.2)
+            .toDouble();
+    _bookHorizontalMargin =
+        ((penPrefs['bookHorizontalMargin'] as num?)?.toDouble() ??
+                _bookHorizontalMargin)
+            .clamp(20.0, 96.0)
+            .toDouble();
+    final rawFavDockFrac = penPrefs['favoritesDockTopFraction'];
+    if (rawFavDockFrac is num && rawFavDockFrac.isFinite) {
+      _favoritesDockTopFraction =
+          rawFavDockFrac.toDouble().clamp(0.0, 1.0).toDouble();
+    }
+    if (_keepScreenAwake) {
+      unawaited(HardwareService.instance.setKeepScreenOn(true));
+    }
+  }
+
   void _persistPrefsMap() {
-    unawaited(
-      _storage.savePenPrefs({
-        'lastPenTool': _lastPenTool.name,
-        'lastPenColorValue': _lastPenColorValue,
-        'lastPenWidth': _lastPenWidth,
-        'lastPenOpacity': _lastPenOpacity,
-        'lastPressureSensitivity': _lastPressureSensitivity,
-        'lastSmoothingEnabled': _lastSmoothingEnabled,
-        'lastSmoothingStrength': _lastSmoothingStrength,
-        'lastHighlighterColorValue': _lastHighlighterColorValue,
-        'lastHighlighterWidth': _lastHighlighterWidth,
-        'lastEraserRadius': _lastEraserRadius,
-        'quickPenColors': _quickPenColors,
-        'scrollSpeedMultiplier': _scrollSpeedMultiplier,
-        'foregroundSyncMinutes': _foregroundSyncMinutes,
-        'idleSyncDays': _idleSyncDays,
-        'wifiOnlySync': _wifiOnlySync,
-        'autoExportPdfOnSync': _autoExportPdfOnSync,
-        'randomCoverEnabled': _randomCoverEnabled,
-        'scribbleToErase': _scribbleToErase,
-        'holdToSnapShape': _holdToSnapShape,
-        'palmRejectionEnabled': _palmRejectionEnabled,
-        'verticalContinuousScroll': _verticalContinuousScroll,
-        'freePaperMovement': _freePaperMovement,
-        'zoomAdaptiveStroke': _zoomAdaptiveStroke,
-        'doubleTapToZoom': _doubleTapToZoom,
-        'quickGesturesEnabled': _quickGesturesEnabled,
-        'mPencilDoubleTapEraser': _mPencilDoubleTapEraser,
-        'keepScreenAwake': _keepScreenAwake,
-        'bookViewMode': _bookViewMode.storageValue,
-        'bookFlipSoundEnabled': _bookFlipSoundEnabled,
-        'bookFlipSoundVolume': _bookFlipSoundVolume,
-        'bookFlipSoundStyle': _bookFlipSoundStyle.storageValue,
-        'bookReadingTheme': _bookReadingTheme.storageValue,
-        'bookFontFamily': _bookFontFamily.storageValue,
-        'bookFontSize': _bookFontSize,
-        'bookLineHeight': _bookLineHeight,
-        'bookHorizontalMargin': _bookHorizontalMargin,
-        if (_favoritesDockTopFraction != null)
-          'favoritesDockTopFraction': _favoritesDockTopFraction,
-      }),
-    );
+    unawaited(_storage.savePenPrefs(_buildPenPrefsMap()));
   }
 
   void setPalmRejectionEnabled(bool value) {
@@ -877,112 +999,41 @@ class AppState extends ChangeNotifier {
       _randomCoverPaths = results[8] as List<String>;
       final penPrefs = results[6] as Map<String, dynamic>;
       if (penPrefs.isNotEmpty) {
-        _lastPenTool = toolTypeFromJson(penPrefs['lastPenTool']);
-        _lastPenColorValue =
-            (penPrefs['lastPenColorValue'] as num?)?.toInt() ?? _lastPenColorValue;
-        _lastPenWidth =
-            (penPrefs['lastPenWidth'] as num?)?.toDouble() ?? _lastPenWidth;
-        _lastPenOpacity =
-            (penPrefs['lastPenOpacity'] as num?)?.toDouble() ?? _lastPenOpacity;
-        _lastPressureSensitivity =
-            (penPrefs['lastPressureSensitivity'] as num?)?.toDouble() ??
-                _lastPressureSensitivity;
-        _lastSmoothingEnabled =
-            penPrefs['lastSmoothingEnabled'] as bool? ?? _lastSmoothingEnabled;
-        _lastSmoothingStrength =
-            (penPrefs['lastSmoothingStrength'] as num?)?.toDouble() ??
-                _lastSmoothingStrength;
-        _lastHighlighterColorValue =
-            (penPrefs['lastHighlighterColorValue'] as num?)?.toInt() ??
-                _lastHighlighterColorValue;
-        _lastHighlighterWidth =
-            (penPrefs['lastHighlighterWidth'] as num?)?.toDouble() ??
-                _lastHighlighterWidth;
-        _lastEraserRadius =
-            (penPrefs['lastEraserRadius'] as num?)?.toDouble() ??
-                _lastEraserRadius;
-        final rawColors = penPrefs['quickPenColors'] as List<dynamic>?;
-        if (rawColors != null && rawColors.isNotEmpty) {
-          _quickPenColors = rawColors.whereType<num>().map((n) => n.toInt()).toList();
+        _applyPenPrefsMap(penPrefs);
+      }
+
+      // Kiểm tra Kho sao lưu bền vững trên máy (Documents/ChemNote/Vault):
+      // tự khôi phục ngay sổ tay & kho hình nền nếu mới xóa app cài lại, và nhân bản nhẹ dữ liệu hiện có.
+      final vaultAvailable = await _storage.isDeviceVaultAvailable();
+      _isDeviceVaultConnected = vaultAvailable;
+      _deviceVaultPath =
+          vaultAvailable ? await _storage.getDeviceVaultPath() : null;
+      if (vaultAvailable) {
+        final bool needsRestore = _notebooks.isEmpty ||
+            (_customCoverPaths.isEmpty && _randomCoverPaths.isEmpty);
+        if (needsRestore) {
+          final restored = await _restoreMissingFromDeviceVaultInternal(
+            localPenPrefsWasEmpty: penPrefs.isEmpty,
+          );
+          _lastVaultRestoredCount = restored.notebooksRestored;
         }
-        _scrollSpeedMultiplier =
-            ((penPrefs['scrollSpeedMultiplier'] as num?)?.toDouble() ??
-                    _scrollSpeedMultiplier)
-                .clamp(1.0, 25.0);
-        _foregroundSyncMinutes =
-            (penPrefs['foregroundSyncMinutes'] as num?)?.toInt() ??
-                _foregroundSyncMinutes;
-        _idleSyncDays =
-            (penPrefs['idleSyncDays'] as num?)?.toInt() ?? _idleSyncDays;
-        _wifiOnlySync = penPrefs['wifiOnlySync'] as bool? ?? _wifiOnlySync;
-        _autoExportPdfOnSync =
-            penPrefs['autoExportPdfOnSync'] as bool? ?? _autoExportPdfOnSync;
-        _randomCoverEnabled =
-            penPrefs['randomCoverEnabled'] as bool? ?? _randomCoverEnabled;
-        _scribbleToErase =
-            penPrefs['scribbleToErase'] as bool? ?? _scribbleToErase;
-        _holdToSnapShape =
-            penPrefs['holdToSnapShape'] as bool? ?? _holdToSnapShape;
-        _palmRejectionEnabled =
-            penPrefs['palmRejectionEnabled'] as bool? ?? _palmRejectionEnabled;
-        _verticalContinuousScroll =
-            penPrefs['verticalContinuousScroll'] as bool? ??
-                _verticalContinuousScroll;
-        _freePaperMovement =
-            penPrefs['freePaperMovement'] as bool? ?? _freePaperMovement;
-        _zoomAdaptiveStroke =
-            penPrefs['zoomAdaptiveStroke'] as bool? ?? _zoomAdaptiveStroke;
-        _doubleTapToZoom =
-            penPrefs['doubleTapToZoom'] as bool? ?? _doubleTapToZoom;
-        _quickGesturesEnabled =
-            penPrefs['quickGesturesEnabled'] as bool? ?? _quickGesturesEnabled;
-        _mPencilDoubleTapEraser =
-            penPrefs['mPencilDoubleTapEraser'] as bool? ??
-                _mPencilDoubleTapEraser;
-        _keepScreenAwake =
-            penPrefs['keepScreenAwake'] as bool? ?? _keepScreenAwake;
-        if (penPrefs.containsKey('bookViewMode')) {
-          _bookViewMode = BookViewModeX.fromStorage(penPrefs['bookViewMode']);
-        }
-        _bookFlipSoundEnabled =
-            penPrefs['bookFlipSoundEnabled'] as bool? ?? _bookFlipSoundEnabled;
-        _bookFlipSoundVolume =
-            ((penPrefs['bookFlipSoundVolume'] as num?)?.toDouble() ??
-                    _bookFlipSoundVolume)
-                .clamp(0.0, 1.0)
-                .toDouble();
-        if (penPrefs.containsKey('bookFlipSoundStyle')) {
-          _bookFlipSoundStyle =
-              BookFlipSoundStyleX.fromStorage(penPrefs['bookFlipSoundStyle']);
-        }
-        if (penPrefs.containsKey('bookReadingTheme')) {
-          _bookReadingTheme =
-              BookReadingThemeX.fromStorage(penPrefs['bookReadingTheme']);
-        }
-        if (penPrefs.containsKey('bookFontFamily')) {
-          _bookFontFamily =
-              BookFontFamilyX.fromStorage(penPrefs['bookFontFamily']);
-        }
-        _bookFontSize = ((penPrefs['bookFontSize'] as num?)?.toDouble() ??
-                _bookFontSize)
-            .clamp(13.0, 28.0)
-            .toDouble();
-        _bookLineHeight = ((penPrefs['bookLineHeight'] as num?)?.toDouble() ??
-                _bookLineHeight)
-            .clamp(1.2, 2.2)
-            .toDouble();
-        _bookHorizontalMargin =
-            ((penPrefs['bookHorizontalMargin'] as num?)?.toDouble() ??
-                    _bookHorizontalMargin)
-                .clamp(20.0, 96.0)
-                .toDouble();
-        final rawFavDockFrac = penPrefs['favoritesDockTopFraction'];
-        if (rawFavDockFrac is num && rawFavDockFrac.isFinite) {
-          _favoritesDockTopFraction =
-              rawFavDockFrac.toDouble().clamp(0.0, 1.0).toDouble();
-        }
-        if (_keepScreenAwake) {
-          unawaited(HardwareService.instance.setKeepScreenOn(true));
+        if (_notebooks.isNotEmpty ||
+            _folders.isNotEmpty ||
+            _customCoverPaths.isNotEmpty ||
+            _randomCoverPaths.isNotEmpty ||
+            _favoritePens.isNotEmpty ||
+            _customStickers.isNotEmpty) {
+          unawaited(
+            _storage.backupAllToDeviceVault(
+              notebooks: List<Notebook>.from(_notebooks),
+              folders: List<Folder>.from(_folders),
+              favoritePens: List<PenPreset>.from(_favoritePens),
+              customCovers: List<String>.from(_customCoverPaths),
+              randomCovers: List<String>.from(_randomCoverPaths),
+              customStickers: List<String>.from(_customStickers),
+              penPrefs: _buildPenPrefsMap(),
+            ),
+          );
         }
       }
     } finally {
@@ -990,6 +1041,177 @@ class AppState extends ChangeNotifier {
       _bumpLibraryRevision();
       notifyListeners();
     }
+  }
+
+  Future<({int notebooksRestored, int coversRestored})>
+      _restoreMissingFromDeviceVaultInternal({
+    required bool localPenPrefsWasEmpty,
+  }) async {
+    final existingIds = _notebooks.map((n) => n.id).toSet();
+    final bundle = await _storage.restoreFromDeviceVault(
+      existingNotebookIds: existingIds,
+      restoreSidecars: true,
+    );
+    if (bundle == null) {
+      return (notebooksRestored: 0, coversRestored: 0);
+    }
+
+    int notebooksAdded = 0;
+    int coversAdded = 0;
+
+    if (bundle.notebooks.isNotEmpty) {
+      final mutable = List<Notebook>.from(_notebooks);
+      for (final nb in bundle.notebooks) {
+        if (existingIds.add(nb.id)) {
+          mutable.add(nb);
+          notebooksAdded++;
+          await _storage.saveNotebook(nb);
+        }
+      }
+      if (notebooksAdded > 0) {
+        mutable.sort(_compareByLastOpened);
+        _notebooks = mutable;
+      }
+    }
+
+    if (bundle.folders != null && bundle.folders!.isNotEmpty) {
+      final existingFolderIds = _folders.map((f) => f.id).toSet();
+      final nextFolders = List<Folder>.from(_folders);
+      bool changed = false;
+      for (final f in bundle.folders!) {
+        if (existingFolderIds.add(f.id)) {
+          nextFolders.add(f);
+          changed = true;
+        }
+      }
+      if (changed) {
+        _folders = nextFolders;
+        await _storage.saveFolders(_folders);
+      }
+    }
+
+    if (bundle.favoritePens != null &&
+        bundle.favoritePens!.isNotEmpty &&
+        _favoritePens.isEmpty) {
+      _favoritePens = List<PenPreset>.from(bundle.favoritePens!);
+      await _storage.saveFavoritePens(_favoritePens);
+    }
+
+    if (bundle.customCovers != null && bundle.customCovers!.isNotEmpty) {
+      final existing = _customCoverPaths.toSet();
+      final next = List<String>.from(_customCoverPaths);
+      for (final path in bundle.customCovers!) {
+        if (existing.add(path)) {
+          next.add(path);
+          coversAdded++;
+        }
+      }
+      if (next.length != _customCoverPaths.length) {
+        _customCoverPaths = next;
+        await _storage.saveCustomCovers(_customCoverPaths);
+      }
+    }
+
+    if (bundle.randomCovers != null && bundle.randomCovers!.isNotEmpty) {
+      final existing = _randomCoverPaths.toSet();
+      final next = List<String>.from(_randomCoverPaths);
+      for (final path in bundle.randomCovers!) {
+        if (existing.add(path)) {
+          next.add(path);
+          coversAdded++;
+        }
+      }
+      if (next.length != _randomCoverPaths.length) {
+        _randomCoverPaths = next;
+        await _storage.saveRandomCovers(_randomCoverPaths);
+      }
+    }
+
+    if (bundle.customStickers != null && bundle.customStickers!.isNotEmpty) {
+      final existing = _customStickers.toSet();
+      final next = List<String>.from(_customStickers);
+      for (final path in bundle.customStickers!) {
+        if (existing.add(path)) {
+          next.add(path);
+        }
+      }
+      if (next.length != _customStickers.length) {
+        _customStickers = next;
+        await _storage.saveCustomStickers(_customStickers);
+      }
+    }
+
+    if (localPenPrefsWasEmpty &&
+        bundle.penPrefs != null &&
+        bundle.penPrefs!.isNotEmpty) {
+      _applyPenPrefsMap(bundle.penPrefs!);
+      _persistPrefsMap();
+    }
+
+    return (notebooksRestored: notebooksAdded, coversRestored: coversAdded);
+  }
+
+  /// Yêu cầu người dùng cấp quyền thư mục bền vững (`Documents/ChemNote/Vault`).
+  Future<bool> requestDeviceVaultPermission() async {
+    final granted =
+        await HardwareService.instance.requestPersistentVaultPermission();
+    if (granted) {
+      await refreshDeviceVaultStatusAndRestore();
+    }
+    return granted;
+  }
+
+  /// Kiểm tra lại trạng thái quyền Device Vault (khi quay lại từ Cài đặt hệ thống):
+  /// nếu vừa được cấp quyền sẽ tự khôi phục sổ & hình nền còn thiếu và sao lưu dữ liệu hiện có.
+  Future<({int notebooksRestored, int coversRestored})>
+      refreshDeviceVaultStatusAndRestore() async {
+    final vaultAvailable = await _storage.isDeviceVaultAvailable();
+    final vaultPath =
+        vaultAvailable ? await _storage.getDeviceVaultPath() : null;
+    final bool statusChanged = _isDeviceVaultConnected != vaultAvailable ||
+        _deviceVaultPath != vaultPath;
+    _isDeviceVaultConnected = vaultAvailable;
+    _deviceVaultPath = vaultPath;
+
+    if (!vaultAvailable) {
+      if (statusChanged) {
+        _bumpLibraryRevision();
+        notifyListeners();
+      }
+      return (notebooksRestored: 0, coversRestored: 0);
+    }
+
+    final restored = await _restoreMissingFromDeviceVaultInternal(
+      localPenPrefsWasEmpty: false,
+    );
+    _lastVaultRestoredCount = restored.notebooksRestored;
+
+    if (_notebooks.isNotEmpty ||
+        _folders.isNotEmpty ||
+        _customCoverPaths.isNotEmpty ||
+        _randomCoverPaths.isNotEmpty ||
+        _favoritePens.isNotEmpty ||
+        _customStickers.isNotEmpty) {
+      unawaited(
+        _storage.backupAllToDeviceVault(
+          notebooks: List<Notebook>.from(_notebooks),
+          folders: List<Folder>.from(_folders),
+          favoritePens: List<PenPreset>.from(_favoritePens),
+          customCovers: List<String>.from(_customCoverPaths),
+          randomCovers: List<String>.from(_randomCoverPaths),
+          customStickers: List<String>.from(_customStickers),
+          penPrefs: _buildPenPrefsMap(),
+        ),
+      );
+    }
+
+    if (statusChanged ||
+        restored.notebooksRestored > 0 ||
+        restored.coversRestored > 0) {
+      _bumpLibraryRevision();
+      notifyListeners();
+    }
+    return restored;
   }
 
   List<Folder> getSubfolders(String? parentId) {
@@ -2269,7 +2491,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// Ghi ngay toàn bộ các sổ tay đang chờ debounce xuống đĩa (gọi khi thoát trình ghi chú / tạm dừng app).
-  Future<void> flushPendingSaves({bool onlyEdited = false}) async {
+  Future<void> flushPendingSaves({
+    bool onlyEdited = false,
+    bool checkpoint = false,
+  }) async {
     if (!onlyEdited) {
       for (final timer in _pendingSaveTimers.values) {
         timer.cancel();
@@ -2283,6 +2508,9 @@ class AppState extends ChangeNotifier {
         _pendingViewportDirtyIds.clear();
         await _storage.flushNotebookWrites();
         await _storage.flushSidecarWrites();
+        if (checkpoint) {
+          await _storage.checkpointWal();
+        }
         return;
       }
       final batch = List<Notebook>.from(_pendingSaveNotebooks.values);
@@ -2329,12 +2557,18 @@ class AppState extends ChangeNotifier {
       }
       await _storage.flushNotebookWrites();
       await _storage.flushSidecarWrites();
+      if (checkpoint) {
+        await _storage.checkpointWal();
+      }
       return;
     }
 
     if (_pendingSaveTriggerSync.isEmpty || _pendingSaveNotebooks.isEmpty) {
       await _storage.flushNotebookWrites();
       await _storage.flushSidecarWrites();
+      if (checkpoint) {
+        await _storage.checkpointWal();
+      }
       return;
     }
     final editedIds = Set<String>.from(_pendingSaveTriggerSync);
@@ -2383,6 +2617,9 @@ class AppState extends ChangeNotifier {
     }
     await _storage.flushNotebookWrites();
     await _storage.flushSidecarWrites();
+    if (checkpoint) {
+      await _storage.checkpointWal();
+    }
   }
 
   @override

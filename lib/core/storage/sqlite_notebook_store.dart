@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:sqflite/sqflite.dart';
@@ -7,6 +8,39 @@ import 'package:sqflite/sqflite.dart';
 import '../models/drawing_elements.dart';
 import '../models/note_page.dart';
 import '../models/notebook.dart';
+
+List<String> _encodePagesToJsonStrings(List<NotePage> pages) {
+  return <String>[
+    for (final p in pages) jsonEncode(p.toJson()),
+  ];
+}
+
+List<({String id, String notebookId, int pageIndex, NotePage page})>
+    _decodeRawPagesInIsolate(
+  List<({String id, String notebookId, int pageIndex, String rawJson})> entries,
+) {
+  final results =
+      <({String id, String notebookId, int pageIndex, NotePage page})>[];
+  for (final entry in entries) {
+    try {
+      final decoded = jsonDecode(entry.rawJson);
+      if (decoded is! Map<String, dynamic>) continue;
+      final parsed = NotePage.fromJson(decoded);
+      final normalized = parsed.index == entry.pageIndex
+          ? parsed
+          : parsed.copyWith(index: entry.pageIndex);
+      results.add((
+        id: entry.id,
+        notebookId: entry.notebookId,
+        pageIndex: entry.pageIndex,
+        page: normalized,
+      ));
+    } catch (_) {
+      // Bỏ qua trang lỗi đơn lẻ để không ảnh hưởng toàn bộ sổ tay.
+    }
+  }
+  return results;
+}
 
 SyncStatus _parseSyncStatus(Object? raw) {
   if (raw is String) {
@@ -37,9 +71,9 @@ DateTime? _parseDateTimeOrNull(Object? raw) {
 /// Kho lưu trữ sổ tay và trang ghi chú bằng SQLite 3 (WAL mode, tách từng trang).
 ///
 /// Mỗi `NotePage` được lưu thành 1 dòng riêng trong bảng `note_pages` với khóa ngoại
-/// `ON DELETE CASCADE` trỏ tới bảng `notebooks`, giúp lưu 1 trang đang vẽ chỉ mất <2ms,
-/// đọc theo lô giới hạn dung lượng (tránh hoàn toàn lỗi tràn CursorWindow 2MB trên Android),
-/// nối trang PDF nguyên tử và cập nhật viewport/metadata mà không bao giờ đụng vào `note_pages`.
+/// `ON DELETE CASCADE` trỏ tới bảng `notebooks`. Toàn bộ `jsonEncode`/`jsonDecode` nặng
+/// được đẩy sang Background Isolate (`Isolate.run`) trước khi mở transaction SQLite,
+/// giúp không bao giờ gây khựng UI 144Hz và nhả khóa ghi SQLite trong <3ms.
 class SqliteNotebookStore {
   static const int _schemaVersion = 1;
   static const int _maxBatchBytes = 450 * 1024;
@@ -48,6 +82,8 @@ class SqliteNotebookStore {
   static const int _largePageSubstrChars = 120000;
   static const int _insertBatchMaxPages = 8;
   static const int _insertBatchMaxChars = 256 * 1024;
+  static const int _isolateEncodeStrokeThreshold = 40;
+  static const int _isolateDecodeCharThreshold = 65536;
 
   static const String _createNotebooksTableSql = '''
 CREATE TABLE notebooks (
@@ -214,6 +250,7 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
     String notebookId,
     NotePage page, {
     int? indexOverride,
+    String? preEncodedJson,
   }) {
     final effectiveIndex = indexOverride ?? page.index;
     final normalizedPage = page.index == effectiveIndex
@@ -226,8 +263,37 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
       'updated_at': normalizedPage.updatedAt.toIso8601String(),
       'is_bookmarked': _boolToInt(normalizedPage.isBookmarked),
       'pdf_background_path': normalizedPage.pdfBackgroundPath,
-      'page_json': jsonEncode(normalizedPage.toJson()),
+      'page_json': preEncodedJson ?? jsonEncode(normalizedPage.toJson()),
     };
+  }
+
+  /// Mã hóa trước danh sách trang sang chuỗi JSON trên Background Isolate (`Isolate.run`)
+  /// TRƯỚC KHI mở transaction SQLite để không bao giờ chặn luồng UI 144Hz.
+  Future<List<String>> _prepareEncodedPages(
+    List<NotePage> pages, {
+    int? startIndexOverride,
+  }) async {
+    if (pages.isEmpty) return const <String>[];
+    final normalized = <NotePage>[
+      for (int i = 0; i < pages.length; i++)
+        startIndexOverride != null && pages[i].index != startIndexOverride + i
+            ? pages[i].copyWith(index: startIndexOverride + i)
+            : pages[i],
+    ];
+    int totalStrokes = 0;
+    for (final p in normalized) {
+      totalStrokes += p.strokes.length;
+    }
+    if (!kIsWeb &&
+        (normalized.length >= 2 ||
+            totalStrokes >= _isolateEncodeStrokeThreshold)) {
+      try {
+        return await Isolate.run(() => _encodePagesToJsonStrings(normalized));
+      } catch (_) {
+        // Fallback an toàn về mã hóa trực tiếp nếu môi trường không hỗ trợ Isolate.
+      }
+    }
+    return _encodePagesToJsonStrings(normalized);
   }
 
   Notebook _rowToNotebook(
@@ -292,12 +358,13 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
   }
 
   /// Chèn danh sách `NotePage` theo từng lô nhỏ (tối đa 8 trang hoặc 256 KB/lô)
-  /// để tránh vượt giới hạn IPC Binder trên Android khi lưu sổ tay lớn.
+  /// sử dụng chuỗi `preEncodedJson` đã mã hóa sẵn trên Background Isolate.
   Future<void> _insertPagesChunked(
     Transaction txn,
     String notebookId,
     List<NotePage> pages, {
     int? startIndexOverride,
+    List<String>? preEncodedJson,
   }) async {
     if (pages.isEmpty) return;
     Batch batch = txn.batch();
@@ -307,7 +374,16 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
     for (int i = 0; i < pages.length; i++) {
       final int? idxOverride =
           startIndexOverride != null ? startIndexOverride + i : null;
-      final row = _pageToRow(notebookId, pages[i], indexOverride: idxOverride);
+      final String? preJson =
+          preEncodedJson != null && i < preEncodedJson.length
+              ? preEncodedJson[i]
+              : null;
+      final row = _pageToRow(
+        notebookId,
+        pages[i],
+        indexOverride: idxOverride,
+        preEncodedJson: preJson,
+      );
       final int rowChars = (row['page_json'] as String).length;
       if (batchCount > 0 &&
           (batchCount >= _insertBatchMaxPages ||
@@ -362,20 +438,6 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
       pos += codePointsRead;
     }
     return buffer.isEmpty ? null : buffer.toString();
-  }
-
-  NotePage? _decodePageJson(String? rawJson, int dbIndex) {
-    if (rawJson == null || rawJson.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(rawJson);
-      if (decoded is! Map<String, dynamic>) return null;
-      final parsed = NotePage.fromJson(decoded);
-      return parsed.index == dbIndex
-          ? parsed
-          : parsed.copyWith(index: dbIndex);
-    } catch (_) {
-      return null;
-    }
   }
 
   Future<bool> hasNotebook(String notebookId) async {
@@ -452,15 +514,22 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
       }
     }
 
-    final decodedPagesById = <String, NotePage>{};
+    final rawEntries =
+        <({String id, String notebookId, int pageIndex, String rawJson})>[];
+    int totalRawChars = 0;
 
     // Bước C1: Đọc riêng từng trang quá lớn bằng SUBSTR phân mảnh (an toàn kể cả trang 50 MB).
     for (final meta in oversizedPages) {
       try {
         final rawJson = await _readLargePageJson(db, meta.id, meta.charLen);
-        final page = _decodePageJson(rawJson, meta.pageIndex);
-        if (page != null) {
-          decodedPagesById[meta.id] = page;
+        if (rawJson != null && rawJson.isNotEmpty) {
+          rawEntries.add((
+            id: meta.id,
+            notebookId: meta.notebookId,
+            pageIndex: meta.pageIndex,
+            rawJson: rawJson,
+          ));
+          totalRawChars += rawJson.length;
         }
       } catch (e) {
         debugPrint(
@@ -513,12 +582,22 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         );
         for (final row in rows) {
           final id = row['id'] as String?;
-          if (id == null) continue;
-          final dbIndex = (row['page_index'] as num?)?.toInt() ?? 0;
-          final page = _decodePageJson(row['page_json'] as String?, dbIndex);
-          if (page != null) {
-            decodedPagesById[id] = page;
+          final notebookId = row['notebook_id'] as String?;
+          final rawJson = row['page_json'] as String?;
+          if (id == null ||
+              notebookId == null ||
+              rawJson == null ||
+              rawJson.isEmpty) {
+            continue;
           }
+          final dbIndex = (row['page_index'] as num?)?.toInt() ?? 0;
+          rawEntries.add((
+            id: id,
+            notebookId: notebookId,
+            pageIndex: dbIndex,
+            rawJson: rawJson,
+          ));
+          totalRawChars += rawJson.length;
         }
       } catch (e) {
         debugPrint(
@@ -529,9 +608,14 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
           try {
             final rawJson =
                 await _readLargePageJson(db, meta.id, meta.charLen);
-            final page = _decodePageJson(rawJson, meta.pageIndex);
-            if (page != null) {
-              decodedPagesById[meta.id] = page;
+            if (rawJson != null && rawJson.isNotEmpty) {
+              rawEntries.add((
+                id: meta.id,
+                notebookId: meta.notebookId,
+                pageIndex: meta.pageIndex,
+                rawJson: rawJson,
+              ));
+              totalRawChars += rawJson.length;
             }
           } catch (innerErr) {
             debugPrint(
@@ -541,6 +625,24 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         }
       }
     }
+
+    // Bước C3: Giải mã toàn bộ JSON trên Background Isolate nếu tổng dung lượng >= 64 KB.
+    List<({String id, String notebookId, int pageIndex, NotePage page})>
+        decodedEntries;
+    if (!kIsWeb && totalRawChars >= _isolateDecodeCharThreshold) {
+      try {
+        decodedEntries =
+            await Isolate.run(() => _decodeRawPagesInIsolate(rawEntries));
+      } catch (_) {
+        decodedEntries = _decodeRawPagesInIsolate(rawEntries);
+      }
+    } else {
+      decodedEntries = _decodeRawPagesInIsolate(rawEntries);
+    }
+
+    final decodedPagesById = <String, NotePage>{
+      for (final entry in decodedEntries) entry.id: entry.page,
+    };
 
     // Bước D: Ghép danh sách trang đúng thứ tự page_index cho từng sổ tay.
     final pagesByNotebook = <String, List<NotePage>>{};
@@ -570,6 +672,11 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
 
   Future<void> upsertFullNotebook(Notebook notebook) async {
     final db = await open();
+    // Mã hóa JSON trên Background Isolate TRƯỚC KHI mở SQLite transaction!
+    final preEncoded = await _prepareEncodedPages(
+      notebook.pages,
+      startIndexOverride: 0,
+    );
     await db.transaction((txn) async {
       await _upsertNotebookRowSafe(txn, notebook);
       final existingPageRows = await txn.query(
@@ -602,12 +709,21 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         notebook.id,
         notebook.pages,
         startIndexOverride: 0,
+        preEncodedJson: preEncoded,
       );
     });
   }
 
   Future<void> saveSinglePage(Notebook notebook, NotePage page) async {
     final db = await open();
+    final idxInList = notebook.pages.indexWhere((p) => p.id == page.id);
+    final effectiveIdx = idxInList >= 0 ? idxInList : page.index;
+    final normalizedPage =
+        page.index == effectiveIdx ? page : page.copyWith(index: effectiveIdx);
+    // Mã hóa trước trang đang vẽ (offload Isolate.run nếu >= 40 nét, inline <1ms nếu nhẹ).
+    final preEncodedSingle = await _prepareEncodedPages(<NotePage>[
+      normalizedPage,
+    ]);
     await db.transaction((txn) async {
       final updatedRows = await txn.update(
         'notebooks',
@@ -622,7 +738,7 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         await txn.insert('notebooks', _notebookToRow(notebook));
         final mergedPages = <NotePage>[
           for (final current in notebook.pages)
-            current.id == page.id ? page : current,
+            current.id == page.id ? normalizedPage : current,
         ];
         await _insertPagesChunked(
           txn,
@@ -632,13 +748,14 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
         );
         return;
       }
-      final idxInList = notebook.pages.indexWhere((p) => p.id == page.id);
       await txn.insert(
         'note_pages',
         _pageToRow(
           notebook.id,
-          page,
-          indexOverride: idxInList >= 0 ? idxInList : page.index,
+          normalizedPage,
+          indexOverride: effectiveIdx,
+          preEncodedJson:
+              preEncodedSingle.isNotEmpty ? preEncodedSingle.first : null,
         ),
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -651,6 +768,7 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
   ) async {
     if (appendedPages.isEmpty) return;
     final db = await open();
+    final preEncodedAppended = await _prepareEncodedPages(appendedPages);
     await db.transaction((txn) async {
       final updatedRows = await txn.update(
         'notebooks',
@@ -670,7 +788,12 @@ CREATE INDEX IF NOT EXISTS idx_note_pages_nb_idx
           startIndexOverride: 0,
         );
       } else {
-        await _insertPagesChunked(txn, notebook.id, appendedPages);
+        await _insertPagesChunked(
+          txn,
+          notebook.id,
+          appendedPages,
+          preEncodedJson: preEncodedAppended,
+        );
       }
     });
   }

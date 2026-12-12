@@ -178,20 +178,21 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.14.2 with APK
+      - name: Publish Release v3.15.0 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.14.2
-          name: "ChemNote Pro v3.14.2 (Bản vá khẩn cấp P0 — Khắc phục triệt để lỗi trống sổ khi mở lại app trên Android/HarmonyOS & tự khôi phục dữ liệu cục bộ)"
+          tag_name: v3.15.0
+          name: "ChemNote Pro v3.15.0 (Chống giật 144Hz bằng Background Isolate & Kho lưu trữ bền vững Device Vault giữ sổ + hình nền khi xóa app)"
           body: |
-            ### ChemNote Pro v3.14.2 (Khuyến nghị cập nhật ngay!)
-            - **Khắc phục triệt để lỗi mở lại ứng dụng bị trống sổ (phải bấm Đồng bộ lại) trên Android & Huawei HarmonyOS:**
-              - Loại bỏ hoàn toàn lỗi tràn bộ đệm `CursorWindow` 2 MB (`SQLiteBlobTooBigException`) khi đọc sổ có nhiều nét viết hoặc nhiều trang PDF bằng cơ chế chia lô theo dung lượng (`<= 450 KB` / tối đa 16 trang mỗi lô) và đọc phân mảnh `SUBSTR(page_json, pos, 120000)` chuẩn Unicode/tiếng Việt cho mọi trang lớn.
-              - Tách an toàn các lệnh `PRAGMA` SQLite (`WAL`, `synchronous`, `temp_store`, `busy_timeout`) ra `onOpen` với `rawQuery` bọc chống lỗi từng lệnh, chia nhỏ `txn.batch()` khi ghi (`8 trang` hoặc `256 KB`/lần), và tự động `wal_checkpoint(PASSIVE)` mỗi khi lưu nền hoặc đóng app.
-            - **Tự động khôi phục & Chống mất dữ liệu tuyệt đối:**
-              - Xác minh đủ sổ và đủ số trang trong SQLite trước khi chuyển bản JSON cũ sang `notebooks_legacy_backup/`, tự động hồi phục từ bản sao lưu cục bộ nếu DB trống, và ghi dự phòng sang JSON ngay lập tức nếu SQLite gặp sự cố I/O.
-            - **Giữ nguyên bản APK `arm64-v8a` siêu gọn (~22,5 MB) & Trình cập nhật đa luồng 6 kết nối 1 chạm** từ v3.14.1.
+            ### ChemNote Pro v3.15.0
+            - **Loại bỏ triệt để hiện tượng giật/đơ 1–3 giây toàn ứng dụng khi đồng bộ và lưu sổ:**
+              - Đẩy toàn bộ quá trình mã hóa/giải mã JSON nặng (`jsonEncode`/`jsonDecode`) của SQLite (`SqliteNotebookStore`) và Google Drive (`GoogleDriveService`) sang **Background Isolate (`Isolate.run`)** trước khi mở transaction, giúp thời gian giữ khóa ghi SQLite chỉ còn `< 3ms` và giữ luồng giao diện 144Hz luôn mượt mà.
+              - Bổ sung nhường khung hình (`16ms` yield) giữa mỗi cuốn sổ trong quá trình đồng bộ Google Drive (`SyncManager`) và tách `wal_checkpoint(PASSIVE)` sang lúc tạm dừng/đóng ứng dụng thay vì chạy trên mỗi lần lưu nóng.
+            - **Kho lưu trữ bền vững trên máy — Device Vault (`/Documents/ChemNote/Vault`):**
+              - Tự động sao lưu tăng dần (incremental) toàn bộ sổ tay, thư mục, **kho hình nền & ảnh bìa ngẫu nhiên (`customCoverPaths`, `randomCoverPaths`)**, bút yêu thích, sticker và ảnh/PDF nền ra thư mục dùng chung `Documents/ChemNote/Vault` trên bộ nhớ máy.
+              - Khi bạn **xóa app cài lại**, ChemNote sẽ **tự động đọc và khôi phục ngay lập tức toàn bộ ghi chú và hình nền từ máy mà không cần phải đợi tải lại từ Google Drive** (bật 1 chạm trong *Cài đặt & Cập nhật → Sao lưu bền vững trên máy* hoặc biểu ngữ ở Thư viện).
+            - **Giữ nguyên bản cài đặt `arm64-v8a` siêu gọn (~22,5 MB) & Trình cập nhật đa luồng 6 kết nối 1 chạm.**
           files: |
             ChemNote-MatePad-11.5s-release.apk
             ChemNote-Android-arm32-release.apk

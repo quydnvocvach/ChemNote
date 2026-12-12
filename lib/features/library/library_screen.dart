@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -50,6 +51,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   _LibrarySection _section = _LibrarySection.allNotes;
   String? _selectedFolderId;
   bool _isSelectionMode = false;
+  bool _vaultBannerDismissed = false;
   final Set<String> _selectedNotebookIds = <String>{};
   final Set<String> _expandedFolderIds = <String>{};
 
@@ -852,6 +854,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   const Divider(height: 1),
                   ListTile(
                     contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                    leading: Icon(
+                      state.isDeviceVaultConnected
+                          ? Icons.verified_user_outlined
+                          : Icons.folder_copy_outlined,
+                      color: state.isDeviceVaultConnected
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFFF59E0B),
+                    ),
+                    title: const Text('Sao lưu bền vững trên máy'),
+                    subtitle: Text(
+                      state.isDeviceVaultConnected
+                          ? 'Đang bật · Documents/ChemNote/Vault (giữ sổ & hình nền khi xóa app)'
+                          : 'Chưa bật · Bật để tự khôi phục sổ & hình nền khi xóa cài lại app',
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      if (!state.isDeviceVaultConnected) {
+                        final granted =
+                            await state.requestDeviceVaultPermission();
+                        if (granted) {
+                          await state.refreshDeviceVaultStatusAndRestore();
+                        }
+                        return;
+                      }
+                      final res =
+                          await state.refreshDeviceVaultStatusAndRestore();
+                      if (!context.mounted) return;
+                      final String msg =
+                          (res.notebooksRestored > 0 || res.coversRestored > 0)
+                              ? 'Đã khôi phục ${res.notebooksRestored} sổ và ${res.coversRestored} hình nền từ Documents/ChemNote/Vault.'
+                              : 'Đã sao lưu an toàn vào Documents/ChemNote/Vault.';
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(msg)),
+                      );
+                    },
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                     leading: checkingUpdate
                         ? const SizedBox(
                             width: 22,
@@ -951,7 +992,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
         _section == _LibrarySection.trash && notebooks.isNotEmpty;
     final bool isFolderView = _section == _LibrarySection.folder;
     final bool hasFolders = visibleFolders.isNotEmpty;
-    if (!hasTrashBar && !isFolderView && !hasFolders) return null;
+    final bool showVaultBanner = !_vaultBannerDismissed &&
+        !appState.isDeviceVaultConnected &&
+        !kIsWeb &&
+        Platform.isAndroid &&
+        _section == _LibrarySection.allNotes &&
+        (appState.activeNotebooks.isEmpty ||
+            (appState.customCoverPaths.isEmpty &&
+                appState.randomCoverPaths.isEmpty));
+    if (!hasTrashBar && !isFolderView && !hasFolders && !showVaultBanner) {
+      return null;
+    }
 
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
@@ -963,6 +1014,89 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (showVaultBanner)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 4),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? const Color(0xFF1B2433)
+                    : const Color(0xFFFFFBEB),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFFF59E0B)
+                      .withValues(alpha: isDark ? 0.38 : 0.45),
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.only(top: 2),
+                    child: Icon(
+                      Icons.folder_copy_outlined,
+                      size: 20,
+                      color: Color(0xFFF59E0B),
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Lưu & tự khôi phục sổ + hình nền trên máy',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          'Bật quyền thư mục Documents/ChemNote/Vault để tự đọc lại ghi chú & hình nền sau khi xóa cài lại app (không cần đợi Google Drive).',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        FilledButton.tonalIcon(
+                          onPressed: () =>
+                              unawaited(appState.requestDeviceVaultPermission()),
+                          icon: const Icon(Icons.verified_user_outlined, size: 16),
+                          label: const Text('Bật ngay'),
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 6,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Ẩn thông báo',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 30,
+                    ),
+                    icon: Icon(
+                      Icons.close_rounded,
+                      size: 18,
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                    onPressed: () =>
+                        setState(() => _vaultBannerDismissed = true),
+                  ),
+                ],
+              ),
+            ),
+          ),
         if (hasTrashBar)
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),

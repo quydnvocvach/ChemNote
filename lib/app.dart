@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
@@ -69,7 +70,9 @@ class _ChemNoteAppState extends State<ChemNoteApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
-      _appState.flushPendingSaves();
+      unawaited(_appState.flushPendingSaves(checkpoint: true));
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_appState.refreshDeviceVaultStatusAndRestore());
     }
   }
 
