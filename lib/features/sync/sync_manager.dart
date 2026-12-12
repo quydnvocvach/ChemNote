@@ -181,14 +181,21 @@ class SyncManager extends ChangeNotifier {
 
   /// Khởi tạo phiên đăng nhập đã lưu, khôi phục mốc `lastSyncedAt`, theo dõi mạng và lịch đồng bộ tiết kiệm pin.
   Future<void> initialize() async {
-    await _authService.loadSavedSession();
     try {
-      final savedSyncIso = await _secureStorage.read(key: _kLastSyncedAt);
+      await _authService
+          .loadSavedSession()
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {}
+    try {
+      final savedSyncIso = await _secureStorage
+          .read(key: _kLastSyncedAt)
+          .timeout(const Duration(seconds: 4));
       if (savedSyncIso != null && savedSyncIso.isNotEmpty) {
         _lastSyncedAt = DateTime.tryParse(savedSyncIso);
       }
-      final savedDeletes =
-          await _secureStorage.read(key: _kPendingDeleteNotebookIds);
+      final savedDeletes = await _secureStorage
+          .read(key: _kPendingDeleteNotebookIds)
+          .timeout(const Duration(seconds: 4));
       if (savedDeletes != null && savedDeletes.isNotEmpty) {
         _pendingDeleteNotebookIds.addAll(
           savedDeletes.split('\n').where((s) => s.isNotEmpty),
@@ -205,7 +212,9 @@ class SyncManager extends ChangeNotifier {
 
     if (_attachConnectivityListener) {
       try {
-        final results = await _connectivity.checkConnectivity();
+        final results = await _connectivity
+            .checkConnectivity()
+            .timeout(const Duration(seconds: 4));
         _updateNetworkState(results);
         _connectivitySub = _connectivity.onConnectivityChanged.listen(
           _onConnectivityChanged,

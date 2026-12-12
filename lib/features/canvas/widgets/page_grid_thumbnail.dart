@@ -30,7 +30,7 @@ class PageGridThumbnailCache {
 
   static final PageGridThumbnailCache instance = PageGridThumbnailCache._();
 
-  static const int maxEntries = 64;
+  static const int maxEntries = 36;
   static const int maxConcurrentDecodes = 2;
 
   final LinkedHashMap<String, ui.Image> _cache =

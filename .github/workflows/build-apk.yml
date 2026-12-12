@@ -183,15 +183,17 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v3.15.0
-          name: "ChemNote Pro v3.15.0 (Chống giật 144Hz bằng Background Isolate & Kho lưu trữ bền vững Device Vault giữ sổ + hình nền khi xóa app)"
+          name: "ChemNote Pro v3.15.0 (Khắc phục triệt để văng app & màn hình đen trên MatePad HarmonyOS, Background Isolate 144Hz & Device Vault)"
           body: |
             ### ChemNote Pro v3.15.0
-            - **Loại bỏ triệt để hiện tượng giật/đơ 1–3 giây toàn ứng dụng khi đồng bộ và lưu sổ:**
-              - Đẩy toàn bộ quá trình mã hóa/giải mã JSON nặng (`jsonEncode`/`jsonDecode`) của SQLite (`SqliteNotebookStore`) và Google Drive (`GoogleDriveService`) sang **Background Isolate (`Isolate.run`)** trước khi mở transaction, giúp thời gian giữ khóa ghi SQLite chỉ còn `< 3ms` và giữ luồng giao diện 144Hz luôn mượt mà.
-              - Bổ sung nhường khung hình (`16ms` yield) giữa mỗi cuốn sổ trong quá trình đồng bộ Google Drive (`SyncManager`) và tách `wal_checkpoint(PASSIVE)` sang lúc tạm dừng/đóng ứng dụng thay vì chạy trên mỗi lần lưu nóng.
+            - **Khắc phục triệt để lỗi văng app, lag toàn giao diện & màn hình đen khi mở lại trên Huawei MatePad 11.5"S (HarmonyOS):**
+              - **Tắt Impeller Vulkan (`EnableImpeller=false`):** Chuyển sang bộ kết xuất **Skia OpenGL ES 144Hz** siêu ổn định trên GPU Huawei Maleoon 910, chấm dứt tình trạng lag, văng app và đen màn hình do driver Vulkan.
+              - **Khởi động tức thì không chặn khung hình đầu:** Gọi `runApp()` ngay lập tức trước khi nạp dữ liệu nền, bổ sung bộ bảo vệ ngoại lệ toàn cục (`PlatformDispatcher.onError`) và timeout `4s` cho khởi tạo Đồng bộ/Keystore — hết hẳn lỗi màn hình đen khi mở lại app.
+              - **Chống tràn RAM GPU (OOM):** Tối ưu giới hạn bộ đệm ảnh/PDF (`_maxCachedPdfPages: 10`, `PageGridThumbnailCache: 36`, `imageCache: 80 MB`) và tự động xả bộ đệm ngay khi hệ thống báo thiếu RAM (`didHaveMemoryPressure`).
+            - **Loại bỏ giật/đơ 1–3 giây khi lưu & đồng bộ nhờ Background Isolate (`Isolate.run`):**
+              - Đẩy toàn bộ mã hóa/giải mã JSON nặng của SQLite (`SqliteNotebookStore`) và Google Drive (`GoogleDriveService`) sang luồng nền (nhả khóa ghi SQLite `< 3ms`), kết hợp nhường khung hình `16ms` giữa mỗi sổ khi đồng bộ (`SyncManager`).
             - **Kho lưu trữ bền vững trên máy — Device Vault (`/Documents/ChemNote/Vault`):**
-              - Tự động sao lưu tăng dần (incremental) toàn bộ sổ tay, thư mục, **kho hình nền & ảnh bìa ngẫu nhiên (`customCoverPaths`, `randomCoverPaths`)**, bút yêu thích, sticker và ảnh/PDF nền ra thư mục dùng chung `Documents/ChemNote/Vault` trên bộ nhớ máy.
-              - Khi bạn **xóa app cài lại**, ChemNote sẽ **tự động đọc và khôi phục ngay lập tức toàn bộ ghi chú và hình nền từ máy mà không cần phải đợi tải lại từ Google Drive** (bật 1 chạm trong *Cài đặt & Cập nhật → Sao lưu bền vững trên máy* hoặc biểu ngữ ở Thư viện).
+              - Tự động sao lưu tăng dần toàn bộ sổ tay, thư mục, **kho hình nền & ảnh bìa ngẫu nhiên**, bút yêu thích, sticker và ảnh/PDF nền ra `Documents/ChemNote/Vault`. Khi xóa app cài lại sẽ **tự đọc và khôi phục ngay sổ & hình nền từ máy mà không cần đợi Google Drive**.
             - **Giữ nguyên bản cài đặt `arm64-v8a` siêu gọn (~22,5 MB) & Trình cập nhật đa luồng 6 kết nối 1 chạm.**
           files: |
             ChemNote-MatePad-11.5s-release.apk

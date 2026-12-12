@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import 'core/providers/app_state.dart';
 import 'core/theme/app_theme.dart';
+import 'features/canvas/widgets/page_grid_thumbnail.dart';
 import 'features/library/library_screen.dart';
 import 'features/sync/sync_manager.dart';
 
@@ -74,6 +75,13 @@ class _ChemNoteAppState extends State<ChemNoteApp> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       unawaited(_appState.refreshDeviceVaultStatusAndRestore());
     }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    PaintingBinding.instance.imageCache.clear();
+    PageGridThumbnailCache.instance.clear();
   }
 
   @override

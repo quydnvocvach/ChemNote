@@ -2038,7 +2038,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   // PDF BACKGROUND & ELEMENT IMAGE DECODING (Windowed LRU to prevent OOM)
   // ===========================================================================
 
-  static const int _maxCachedPdfPages = 18;
+  static const int _maxCachedPdfPages = 10;
   static const int _pdfPreloadRadius = 5;
 
   void _touchPdfCache(String path) {
@@ -2171,10 +2171,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       }
       final evictedImages = <ui.Image>[];
       _pdfImageCache[path] = decodedImage;
-      if (_pdfImageCache.length > _maxCachedPdfPages + 4) {
+      if (_pdfImageCache.length > _maxCachedPdfPages) {
         final keys = _pdfImageCache.keys.toList();
         for (final k in keys) {
-          if (_pdfImageCache.length <= _maxCachedPdfPages + 4) break;
+          if (_pdfImageCache.length <= _maxCachedPdfPages) break;
           if (k == path || keepPaths.contains(k)) continue;
           final removed = _pdfImageCache.remove(k);
           if (removed != null) evictedImages.add(removed);

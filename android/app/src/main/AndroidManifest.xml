@@ -80,6 +80,11 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Dùng Skia OpenGL ES ổn định 144Hz trên GPU Huawei Maleoon 910 (tránh lag/văng/màn hình đen do driver Vulkan Impeller trên HarmonyOS) -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
