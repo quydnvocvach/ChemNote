@@ -502,16 +502,18 @@ class DeviceVaultService {
         );
         if (!force && await target.exists()) {
           final lastMirrored = _lastMirroredUpdatedAt[notebook.id];
-          if (lastMirrored != null &&
-              !notebook.updatedAt.isAfter(lastMirrored)) {
-            return;
-          }
-          final stat = await target.stat();
-          if (stat.modified.isAfter(
-            notebook.updatedAt.add(const Duration(seconds: 2)),
-          )) {
-            _lastMirroredUpdatedAt[notebook.id] = notebook.updatedAt;
-            return;
+          if (lastMirrored != null) {
+            if (!notebook.updatedAt.isAfter(lastMirrored)) {
+              return;
+            }
+          } else {
+            final stat = await target.stat();
+            if (stat.modified.isAfter(
+              notebook.updatedAt.add(const Duration(seconds: 2)),
+            )) {
+              _lastMirroredUpdatedAt[notebook.id] = notebook.updatedAt;
+              return;
+            }
           }
         }
         final portable = await _rewriteNotebookForVault(
