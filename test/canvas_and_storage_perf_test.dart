@@ -2096,6 +2096,40 @@ void main() {
       appState.setStylusDrawingActive(false);
       expect(appState.isUserWritingBusy, isTrue);
     });
+
+    test('v3.16.3 paintLiveInkStroke incremental O(1) prefix cache renders cleanly', () {
+      const pageSize = Size(794, 1123);
+      final pts = <StrokePoint>[];
+      for (int i = 0; i < 85; i++) {
+        pts.add(
+          StrokePoint(
+            x: 24.0 + i * 5.0,
+            y: 40.0 + (i % 7) * 2.5,
+            pressure: 0.4 + (i % 5) * 0.1,
+            timestamp: 1000 + i * 4,
+          ),
+        );
+      }
+
+      for (final tool in [ToolType.fountainPen, ToolType.ballpointPen]) {
+        for (final len in [12, 40, 68, 85]) {
+          final stroke = Stroke(
+            id: 'live-$tool',
+            toolType: tool,
+            colorValue: 0xFF111827,
+            width: 2.6,
+            points: pts.sublist(0, len),
+          );
+          final recorder = ui.PictureRecorder();
+          final canvas = Canvas(recorder, Offset.zero & pageSize);
+          CanvasPainter.paintLiveInkStroke(canvas, pageSize, stroke);
+          final picture = recorder.endRecording();
+          expect(picture, isNotNull);
+          picture.dispose();
+        }
+      }
+      CanvasPainter.clearLiveStrokeCache();
+    });
   });
 }
 

@@ -463,8 +463,17 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final Notebook? nb = _appStateRef.getNotebookById(_activeNotebookId);
     final bool isBookFlip =
         _isBookMode(nb) && _appStateRef.bookViewMode == BookViewMode.flip;
-    if (_stylusBlocksViewport) sig |= 1 << 0;
-    if (_computeAllowZoomPan(_appStateRef)) sig |= 1 << 1;
+    final bool smartVerticalPan = _useVerticalScroll(_appStateRef, nb) &&
+        !_appStateRef.freePaperMovement &&
+        !_isBookMode(nb);
+    final bool twoFingerPinch =
+        _activeTouchPointers.length >= 2 || _gestureUsedMultiTouch;
+    final bool stylusFlipMatters =
+        !smartVerticalPan || twoFingerPinch || _stylusPanMode;
+    if (stylusFlipMatters) {
+      if (_stylusBlocksViewport) sig |= 1 << 0;
+      if (_computeAllowZoomPan(_appStateRef)) sig |= 1 << 1;
+    }
     if (_activeTouchPointers.length >= 2) sig |= 1 << 2;
     if (_gestureUsedMultiTouch) sig |= 1 << 3;
     if (_isZoomLocked) sig |= 1 << 4;
@@ -472,7 +481,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (_overlayTouchPointers.isNotEmpty) sig |= 1 << 6;
     if (_appStateRef.freePaperMovement) sig |= 1 << 7;
     if (_useVerticalScroll(_appStateRef, nb)) sig |= 1 << 8;
-    if (isBookFlip || !_stylusBlocksViewport) {
+    if (isBookFlip || (!smartVerticalPan && !_stylusBlocksViewport)) {
       if (_isStylusDown) sig |= 1 << 9;
       if (_isDrawingPointerDown) sig |= 1 << 10;
     }
@@ -1161,6 +1170,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     _lassoController.removeListener(_onLassoChanged);
     _lassoController.dispose();
     _laserController.dispose();
+    CanvasPainter.clearLiveStrokeCache();
     _transformController.dispose();
     _whiteboardTransformController.dispose();
     for (final ctrl in _stickyControllers.values) {
@@ -5342,7 +5352,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (visibleIdx != _currentPageIndex) {
       _syncCurrentPageIndex(visibleIdx);
       final int windowThreshold =
-          (_scrollFlingTicker?.isActive ?? false) ? 3 : 2;
+          (_scrollFlingTicker?.isActive ?? false) ? 2 : 1;
       if ((visibleIdx - _renderedWindowCenterNotifier.value).abs() >=
           windowThreshold) {
         _renderedWindowCenterNotifier.value = visibleIdx;
@@ -8042,7 +8052,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             scaleEnabled: !_isZoomLocked &&
                                 !_isOverlayDragging &&
                                 _overlayTouchPointers.isEmpty &&
-                                !blocked,
+                                !blocked &&
+                                (!useSmartVerticalPan ||
+                                    _activeTouchPointers.length >= 2 ||
+                                    _gestureUsedMultiTouch),
                             onInteractionStart: (_) {
                               _lastObservedZoomScale = _transformController
                                   .value
@@ -9763,58 +9776,60 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final int liveRadius = _initialTransitionSettled ? 3 : 1;
     final bool useWindowing =
         !_initialTransitionSettled || notebook.pages.length > 8;
-    return ValueListenableBuilder<int>(
-      valueListenable: _renderedWindowCenterNotifier,
-      builder: (_, windowCenter, __) => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
+    Widget buildMountedPage(int i) {
+      final page = notebook.pages[i];
+      if (bookReadingTint != null) {
+        return Stack(
           children: [
-            for (int i = 0; i < notebook.pages.length; i++) ...[
-              KeyedSubtree(
-                key: ValueKey('page_${notebook.pages[i].id}'),
-                child: (!useWindowing || (i - windowCenter).abs() <= liveRadius)
-                    ? (bookReadingTint != null
-                        ? Stack(
-                            children: [
-                              _buildSinglePageCanvas(
-                                notebook,
-                                notebook.pages[i],
-                                i,
-                              ),
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: ColoredBox(color: bookReadingTint),
-                                ),
-                              ),
-                            ],
-                          )
-                        : _buildSinglePageCanvas(
-                            notebook,
-                            notebook.pages[i],
-                            i,
-                          ))
-                    : () {
-                        final phSize = PaperMetrics.pageSize(
-                          isLandscape: notebook.pages[i].isLandscape,
-                          isInfiniteWhiteboard:
-                              notebook.pages[i].isInfiniteWhiteboard,
-                        );
-                        return SizedBox(
-                          width: phSize.width,
-                          height: phSize.height,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: PaperPalette.of(
-                                notebook.pages[i].paperColor,
-                              ).background,
-                            ),
-                          ),
-                        );
-                      }(),
+            _buildSinglePageCanvas(notebook, page, i),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(color: bookReadingTint),
               ),
-              if (i < notebook.pages.length - 1) const SizedBox(height: 14),
-            ],
+            ),
+          ],
+        );
+      }
+      return _buildSinglePageCanvas(notebook, page, i);
+    }
+
+    Widget buildPlaceholder(int i) {
+      final page = notebook.pages[i];
+      final phSize = PaperMetrics.pageSize(
+        isLandscape: page.isLandscape,
+        isInfiniteWhiteboard: page.isInfiniteWhiteboard,
+      );
+      return SizedBox(
+        width: phSize.width,
+        height: phSize.height,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: PaperPalette.of(page.paperColor).background,
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (int i = 0; i < notebook.pages.length; i++) ...[
+            KeyedSubtree(
+              key: ValueKey('page_${notebook.pages[i].id}'),
+              child: useWindowing
+                  ? _WindowedPageSlot(
+                      windowCenterListenable: _renderedWindowCenterNotifier,
+                      pageIndex: i,
+                      liveRadius: liveRadius,
+                      buildCanvas: () => buildMountedPage(i),
+                      buildPlaceholder: () => buildPlaceholder(i),
+                    )
+                  : buildMountedPage(i),
+            ),
+            if (i < notebook.pages.length - 1) const SizedBox(height: 14),
+          ],
             if (!_isBookMode(notebook)) ...[
               const SizedBox(height: 18),
               GestureDetector(
@@ -9852,8 +9867,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
             const SizedBox(height: 36),
           ],
         ),
-      ),
-    );
+      );
   }
 
   Widget _buildHorizontalFlipPages(Notebook notebook) {
@@ -10110,36 +10124,29 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     onPointerMove: (e) => _handlePointerMove(e, page),
                     onPointerUp: (e) => _handlePointerUp(e, page),
                     onPointerCancel: (e) => _handlePointerCancel(e, page),
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([
-                        _activeDrawingPageIdNotifier,
-                        _currentPageIndexNotifier,
-                      ]),
-                      builder: (_, __) {
-                        final int liveIdx = _currentPageIndexNotifier.value;
-                        final String? activeDrawingId =
-                            _activeDrawingPageIdNotifier.value;
-                        final bool showLiveLayer = activeDrawingId == page.id ||
-                            (pageIndex - liveIdx).abs() <= 2;
-                        if (!showLiveLayer) return const SizedBox.expand();
-                        return RepaintBoundary(
-                          child: CustomPaint(
-                            size: pageSize,
-                            painter: ActiveStrokePainter(
-                              activeStroke: _activeStrokeNotifier,
-                              eraserCursor: _eraserCursorNotifier,
-                              lassoPath: _lassoPathNotifier,
-                              tapeDraftRect: _tapeDraftNotifier,
-                              isDarkPaper:
-                                  page.paperColor == PaperColorType.dark,
-                              eraserRadius: _eraserRadius,
-                              pageId: page.id,
-                              activePageId: _activeDrawingPageIdNotifier,
-                              repaintListenable: _liveLayerTickForPage(page.id),
-                            ),
+                    child: _LiveStrokeLayerSlot(
+                      pageId: page.id,
+                      pageIndex: pageIndex,
+                      activeDrawingPageIdListenable:
+                          _activeDrawingPageIdNotifier,
+                      currentPageIndexListenable: _currentPageIndexNotifier,
+                      builder: () => RepaintBoundary(
+                        child: CustomPaint(
+                          size: pageSize,
+                          painter: ActiveStrokePainter(
+                            activeStroke: _activeStrokeNotifier,
+                            eraserCursor: _eraserCursorNotifier,
+                            lassoPath: _lassoPathNotifier,
+                            tapeDraftRect: _tapeDraftNotifier,
+                            isDarkPaper:
+                                page.paperColor == PaperColorType.dark,
+                            eraserRadius: _eraserRadius,
+                            pageId: page.id,
+                            activePageId: _activeDrawingPageIdNotifier,
+                            repaintListenable: _liveLayerTickForPage(page.id),
                           ),
-                        );
-                      },
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -13350,5 +13357,143 @@ class _DirectDragHandleState extends State<_DirectDragHandle> {
       onPointerCancel: (e) => _finishPointer(e.pointer, isCancel: true),
       child: widget.child,
     );
+  }
+}
+
+class _WindowedPageSlot extends StatefulWidget {
+  final ValueListenable<int> windowCenterListenable;
+  final int pageIndex;
+  final int liveRadius;
+  final Widget Function() buildCanvas;
+  final Widget Function() buildPlaceholder;
+
+  const _WindowedPageSlot({
+    required this.windowCenterListenable,
+    required this.pageIndex,
+    required this.liveRadius,
+    required this.buildCanvas,
+    required this.buildPlaceholder,
+  });
+
+  @override
+  State<_WindowedPageSlot> createState() => _WindowedPageSlotState();
+}
+
+class _WindowedPageSlotState extends State<_WindowedPageSlot> {
+  late bool _visible;
+
+  bool _computeVisible() =>
+      (widget.pageIndex - widget.windowCenterListenable.value).abs() <=
+      widget.liveRadius;
+
+  void _onCenterChanged() {
+    final bool next = _computeVisible();
+    if (next != _visible && mounted) {
+      setState(() => _visible = next);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _visible = _computeVisible();
+    widget.windowCenterListenable.addListener(_onCenterChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _WindowedPageSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.windowCenterListenable != widget.windowCenterListenable) {
+      oldWidget.windowCenterListenable.removeListener(_onCenterChanged);
+      widget.windowCenterListenable.addListener(_onCenterChanged);
+    }
+    _visible = _computeVisible();
+  }
+
+  @override
+  void dispose() {
+    widget.windowCenterListenable.removeListener(_onCenterChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _visible ? widget.buildCanvas() : widget.buildPlaceholder();
+  }
+}
+
+class _LiveStrokeLayerSlot extends StatefulWidget {
+  final String pageId;
+  final int pageIndex;
+  final ValueListenable<String?> activeDrawingPageIdListenable;
+  final ValueListenable<int> currentPageIndexListenable;
+  final Widget Function() builder;
+
+  const _LiveStrokeLayerSlot({
+    required this.pageId,
+    required this.pageIndex,
+    required this.activeDrawingPageIdListenable,
+    required this.currentPageIndexListenable,
+    required this.builder,
+  });
+
+  @override
+  State<_LiveStrokeLayerSlot> createState() => _LiveStrokeLayerSlotState();
+}
+
+class _LiveStrokeLayerSlotState extends State<_LiveStrokeLayerSlot> {
+  late bool _mountedLayer;
+
+  bool _computeMounted() {
+    if (widget.activeDrawingPageIdListenable.value == widget.pageId) {
+      return true;
+    }
+    return (widget.pageIndex - widget.currentPageIndexListenable.value).abs() <=
+        2;
+  }
+
+  void _onVisibilityTrigger() {
+    final bool next = _computeMounted();
+    if (next != _mountedLayer && mounted) {
+      setState(() => _mountedLayer = next);
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _mountedLayer = _computeMounted();
+    widget.activeDrawingPageIdListenable.addListener(_onVisibilityTrigger);
+    widget.currentPageIndexListenable.addListener(_onVisibilityTrigger);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LiveStrokeLayerSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.activeDrawingPageIdListenable !=
+        widget.activeDrawingPageIdListenable) {
+      oldWidget.activeDrawingPageIdListenable
+          .removeListener(_onVisibilityTrigger);
+      widget.activeDrawingPageIdListenable.addListener(_onVisibilityTrigger);
+    }
+    if (oldWidget.currentPageIndexListenable !=
+        widget.currentPageIndexListenable) {
+      oldWidget.currentPageIndexListenable
+          .removeListener(_onVisibilityTrigger);
+      widget.currentPageIndexListenable.addListener(_onVisibilityTrigger);
+    }
+    _mountedLayer = _computeMounted();
+  }
+
+  @override
+  void dispose() {
+    widget.activeDrawingPageIdListenable.removeListener(_onVisibilityTrigger);
+    widget.currentPageIndexListenable.removeListener(_onVisibilityTrigger);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _mountedLayer ? widget.builder() : const SizedBox.expand();
   }
 }

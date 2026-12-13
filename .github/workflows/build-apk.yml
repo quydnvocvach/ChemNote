@@ -176,18 +176,17 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.2 with APK
+      - name: Publish Release v3.16.3 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.2
-          name: "ChemNote Pro v3.16.2 (Viết bút M-Pencil 3 tức thì 144Hz, hết hẳn delay và hiện nét trễ)"
+          tag_name: v3.16.3
+          name: "ChemNote Pro v3.16.3 (Viết bút mượt 144Hz tức thì khi qua trang mới & ở cuối trang)"
           body: |
-            ### ChemNote Pro v3.16.2
-            - **Loại bỏ nguyên nhân làm khựng nét & hiện nét trễ khi viết bằng bút M-Pencil 3:**
-              - Chuyển thanh trượt trang bên phải sang `ValueNotifier` riêng (`_pageScrollbarExpandedNotifier`), loại bỏ hoàn toàn đợt dựng lại toàn màn hình (`setState`) ngay khi bắt đầu nét bút đầu tiên.
-              - Tách lớp nét đã viết (`Layer 1A/1B` theo từng cụm 24 nét) với `externalCacheKey` an toàn — nét mới thêm vào trang không bắt GPU phải vẽ lại toàn bộ trang cũ, trong khi tẩy/Undo/Redo/Lasso vẫn cập nhật tức thì.
-              - Ngăn `InteractiveViewer` dựng lại khi bút chạm/nhấc lên trong lúc đang hover trên trang, và mở rộng cửa sổ giữ sẵn lớp mực live sang ±2 trang.
-              - Hoãn sao lưu Device Vault và lưu JSON đĩa trong lúc tay bút đang viết liên tục (hết giật IO giữa chừng khi đang viết bài, vẫn tự động xả ngay khi thoát hoặc tạm dừng app).
+            ### ChemNote Pro v3.16.3
+            - **Khắc phục triệt để tình trạng nét bút lâu lâu bị delay / hiện nét trễ (đặc biệt khi mới qua trang mới và ở cuối mỗi trang):**
+              - Ngăn `InteractiveViewer` dựng lại (`_bumpViewportGate`) khi ngòi bút chạm/nhấc lên trong chế độ cuộn dọc (`useSmartVerticalPan`), triệt tiêu giật khựng ở frame đầu tiên của nét bút.
+              - Chuyển khung cửa sổ trang (`_WindowedPageSlot`) và lớp mực trực tiếp Layer 2 (`_LiveStrokeLayerSlot`) sang cập nhật cô lập từng trang — chuyển trang hoặc đặt bút ở cuối trang không còn rebuild các trang đang hiển thị hay `RepaintBoundary` của `ActiveStrokePainter`.
+              - Thêm bộ nhớ đệm tiền tố tăng dần `O(1)` (`paintLiveInkStroke` + `ui.Picture`) cho nét viết dài ở 144Hz/240Hz để mọi nét dài đều mượt tức thì.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true
