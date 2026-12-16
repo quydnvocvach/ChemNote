@@ -2362,7 +2362,7 @@ class AppState extends ChangeNotifier {
       _isStylusDrawingActive ||
       (_lastStylusActivityMs > 0 &&
           (DateTime.now().millisecondsSinceEpoch - _lastStylusActivityMs) <
-              2200);
+              3500);
 
   void setStylusDrawingActive(bool active) {
     _isStylusDrawingActive = active;

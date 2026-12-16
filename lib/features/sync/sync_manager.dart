@@ -395,7 +395,7 @@ class SyncManager extends ChangeNotifier {
   void _runScheduledForegroundSync() {
     if (!_autoSyncEnabled || !isSignedIn || _isSyncing) return;
     if (!canAutoSyncOnCurrentNetwork) return;
-    if (_appState?.isStylusDrawingActive == true) {
+    if (_appState?.isUserWritingBusy == true) {
       _retryAfterStylusTimer?.cancel();
       _retryAfterStylusTimer =
           Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
@@ -829,6 +829,12 @@ class SyncManager extends ChangeNotifier {
 
         if (remoteMeta == null) {
           if (needsUpload) {
+            if (!isManualSync && _appState?.isUserWritingBusy == true) {
+              _retryAfterStylusTimer?.cancel();
+              _retryAfterStylusTimer =
+                  Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+              return;
+            }
             await _uploadSingleNotebook(
               local,
               isManualSync: isManualSync,
@@ -874,6 +880,12 @@ class SyncManager extends ChangeNotifier {
         }
 
         if (resolution.winner == ConflictWinner.local) {
+          if (!isManualSync && _appState?.isUserWritingBusy == true) {
+            _retryAfterStylusTimer?.cancel();
+            _retryAfterStylusTimer =
+                Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+            return;
+          }
           await _uploadSingleNotebook(
             resolution.resolvedNotebook,
             isManualSync: isManualSync,
@@ -906,6 +918,12 @@ class SyncManager extends ChangeNotifier {
         } else {
           // Nếu bản cục bộ chưa có PDF trên Drive và được phép xuất PDF, tải bù một lần.
           if (needsPdfBackfill) {
+            if (!isManualSync && _appState?.isUserWritingBusy == true) {
+              _retryAfterStylusTimer?.cancel();
+              _retryAfterStylusTimer =
+                  Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+              return;
+            }
             await _uploadSingleNotebook(
               resolution.resolvedNotebook,
               isManualSync: isManualSync,

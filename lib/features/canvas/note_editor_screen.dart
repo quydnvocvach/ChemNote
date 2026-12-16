@@ -5353,7 +5353,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     if (visibleIdx != _currentPageIndex) {
       _syncCurrentPageIndex(visibleIdx);
       final int windowThreshold =
-          (_scrollFlingTicker?.isActive ?? false) ? 2 : 1;
+          (_scrollFlingTicker?.isActive ?? false) ? 3 : 2;
       if ((visibleIdx - _renderedWindowCenterNotifier.value).abs() >=
           windowThreshold) {
         _renderedWindowCenterNotifier.value = visibleIdx;
@@ -10700,6 +10700,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final bool isSelected = interactive && _selectedImageId == img.id;
     final bool isCropping = isSelected && _croppingImageId == img.id;
     final ui.Image? cachedUiImg = _elementImageCache[img.filePath];
+    if (cachedUiImg == null && img.filePath.isNotEmpty) {
+      _ensureElementImageLoaded(img.filePath);
+    }
+    final mediaListenable = _mediaNotifierForPage(page.id);
+    final bool hasCrop = img.cropLeft > 0.001 ||
+        img.cropTop > 0.001 ||
+        img.cropRight < 0.999 ||
+        img.cropBottom < 0.999 ||
+        img.freehandClipPath.isNotEmpty;
     final file = File(img.filePath);
 
     // IN-PLACE ON-CANVAS RECTANGULAR CROP MODE (144Hz ValueNotifier + zero-slop raw Listener!)
@@ -10770,25 +10779,31 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       }
 
       final Widget staticFullImage = RepaintBoundary(
-        child: cachedUiImg != null
-            ? CustomPaint(
-                painter: _SelectedImagePainter(
-                  image: cachedUiImg,
-                  cropLeft: 0.0,
-                  cropTop: 0.0,
-                  cropRight: 1.0,
-                  cropBottom: 1.0,
-                  filterQuality: FilterQuality.medium,
-                ),
-              )
-            : Image.file(
-                file,
-                fit: BoxFit.fill,
-                filterQuality: FilterQuality.medium,
-                cacheWidth: 1600,
-                gaplessPlayback: true,
-                errorBuilder: (_, __, ___) => const SizedBox.expand(),
-              ),
+        child: ValueListenableBuilder<int>(
+          valueListenable: mediaListenable,
+          builder: (_, __, ___) {
+            final ui.Image? liveUiImg = _elementImageCache[img.filePath];
+            return liveUiImg != null
+                ? CustomPaint(
+                    painter: _SelectedImagePainter(
+                      image: liveUiImg,
+                      cropLeft: 0.0,
+                      cropTop: 0.0,
+                      cropRight: 1.0,
+                      cropBottom: 1.0,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  )
+                : Image.file(
+                    file,
+                    fit: BoxFit.fill,
+                    filterQuality: FilterQuality.medium,
+                    cacheWidth: 1600,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => const SizedBox.expand(),
+                  );
+          },
+        ),
       );
 
       return ValueListenableBuilder<
@@ -11319,58 +11334,6 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       _cropDraftNotifier.value = null;
     }
 
-    final Widget imageBodyContent = RepaintBoundary(
-      child: Container(
-        width: img.width,
-        height: img.height,
-        decoration: BoxDecoration(
-          border: isSelected
-              ? Border.all(
-                  color: EditorColors.activeBlue,
-                  width: 1.5,
-                )
-              : null,
-        ),
-        child: isSelected
-            ? (cachedUiImg != null
-                ? CustomPaint(
-                    painter: _SelectedImagePainter(
-                      image: cachedUiImg,
-                      cropLeft: img.cropLeft,
-                      cropTop: img.cropTop,
-                      cropRight: img.cropRight,
-                      cropBottom: img.cropBottom,
-                      freehandClipPath: img.freehandClipPath,
-                    ),
-                  )
-                : Image.file(
-                    file,
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.medium,
-                    cacheWidth: 1600,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => Container(
-                      color: Colors.grey.shade200,
-                      alignment: Alignment.center,
-                      child: const Icon(
-                        Icons.broken_image_outlined,
-                        size: 32,
-                      ),
-                    ),
-                  ))
-            : (cachedUiImg != null
-                ? const SizedBox.expand()
-                : Image.file(
-                    file,
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.medium,
-                    cacheWidth: 1600,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => const SizedBox.expand(),
-                  )),
-      ),
-    );
-
     return ValueListenableBuilder<
         ({String id, double x, double y, double w, double h})?>(
       valueListenable: _imageDragNotifier,
@@ -11440,10 +11403,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                       width: 1.5,
                                     ),
                                   ),
-                                  child: cachedUiImg != null
-                                      ? CustomPaint(
+                                  child: ValueListenableBuilder<int>(
+                                    valueListenable: mediaListenable,
+                                    builder: (_, __, ___) {
+                                      final ui.Image? liveUiImg =
+                                          _elementImageCache[img.filePath];
+                                      if (liveUiImg != null) {
+                                        return CustomPaint(
                                           painter: _SelectedImagePainter(
-                                            image: cachedUiImg,
+                                            image: liveUiImg,
                                             cropLeft: img.cropLeft,
                                             cropTop: img.cropTop,
                                             cropRight: img.cropRight,
@@ -11451,30 +11419,36 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                                             freehandClipPath:
                                                 img.freehandClipPath,
                                           ),
-                                        )
-                                      : Image.file(
-                                          file,
-                                          fit: BoxFit.contain,
-                                          filterQuality: FilterQuality.medium,
-                                          cacheWidth: 1600,
-                                          gaplessPlayback: true,
-                                          errorBuilder: (_, __, ___) =>
-                                              Container(
-                                            color: Colors.grey.shade200,
-                                            alignment: Alignment.center,
-                                            child: const Icon(
-                                              Icons.broken_image_outlined,
-                                              size: 32,
-                                            ),
+                                        );
+                                      }
+                                      if (hasCrop) {
+                                        return const SizedBox.expand();
+                                      }
+                                      return Image.file(
+                                        file,
+                                        fit: BoxFit.contain,
+                                        filterQuality: FilterQuality.medium,
+                                        cacheWidth: 1600,
+                                        gaplessPlayback: true,
+                                        errorBuilder: (_, __, ___) =>
+                                            Container(
+                                          color: Colors.grey.shade200,
+                                          alignment: Alignment.center,
+                                          child: const Icon(
+                                            Icons.broken_image_outlined,
+                                            size: 32,
                                           ),
                                         ),
+                                      );
+                                    },
+                                  ),
                                 ),
                               ),
                             )
                           : GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: selectThisImage,
-                              child: imageBodyContent,
+                              child: const SizedBox.expand(),
                             ),
                     ),
                     if (isSelected) ...[

@@ -2097,10 +2097,10 @@ void main() {
       expect(appState.isUserWritingBusy, isTrue);
     });
 
-    test('v3.16.3 paintLiveInkStroke incremental O(1) prefix cache renders cleanly', () {
+    test('v3.16.4 paintLiveInkStroke Impeller-safe Path cache handles growing & reset strokes cleanly', () {
       const pageSize = Size(794, 1123);
       final pts = <StrokePoint>[];
-      for (int i = 0; i < 85; i++) {
+      for (int i = 0; i < 120; i++) {
         pts.add(
           StrokePoint(
             x: 24.0 + i * 5.0,
@@ -2111,24 +2111,160 @@ void main() {
         );
       }
 
-      for (final tool in [ToolType.fountainPen, ToolType.ballpointPen]) {
-        for (final len in [12, 40, 68, 85]) {
-          final stroke = Stroke(
-            id: 'live-$tool',
-            toolType: tool,
-            colorValue: 0xFF111827,
-            width: 2.6,
-            points: pts.sublist(0, len),
-          );
-          final recorder = ui.PictureRecorder();
-          final canvas = Canvas(recorder, Offset.zero & pageSize);
-          CanvasPainter.paintLiveInkStroke(canvas, pageSize, stroke);
-          final picture = recorder.endRecording();
-          expect(picture, isNotNull);
-          picture.dispose();
+      for (final tool in [
+        ToolType.fountainPen,
+        ToolType.ballpointPen,
+        ToolType.brushPen,
+      ]) {
+        final growing = <StrokePoint>[];
+        final stroke = Stroke(
+          id: 'live-path-$tool',
+          toolType: tool,
+          colorValue: 0xFF111827,
+          width: 2.6,
+          points: growing,
+        );
+        for (int len = 1; len <= pts.length; len++) {
+          growing.add(pts[len - 1]);
+          if (len == 1 ||
+              len == 12 ||
+              len == 36 ||
+              len == 60 ||
+              len == 84 ||
+              len == 108 ||
+              len == 120) {
+            final recorder = ui.PictureRecorder();
+            final canvas = Canvas(recorder, Offset.zero & pageSize);
+            CanvasPainter.paintLiveInkStroke(canvas, pageSize, stroke);
+            final picture = recorder.endRecording();
+            expect(picture, isNotNull);
+            picture.dispose();
+          }
         }
+        // Reset mid-stroke (e.g., new stroke with shorter point list) must never throw
+        final shorter = Stroke(
+          id: 'live-path-$tool',
+          toolType: tool,
+          colorValue: 0xFF111827,
+          width: 2.6,
+          points: pts.sublist(0, 10),
+        );
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder, Offset.zero & pageSize);
+        CanvasPainter.paintLiveInkStroke(canvas, pageSize, shorter);
+        final picture = recorder.endRecording();
+        expect(picture, isNotNull);
+        picture.dispose();
+        CanvasPainter.clearLiveStrokeCache();
       }
-      CanvasPainter.clearLiveStrokeCache();
+    });
+
+    test('v3.16.4 PdfExportService centers non-A4 imported PDF background & runs in isolate cleanly', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. US Letter (850x1100) centered on A4 portrait (595.28x841.89)
+      final letterRect = PdfExportService.computeCenteredPdfBgRect(
+        imageWidth: 850,
+        imageHeight: 1100,
+        pageWidth: 595.28,
+        pageHeight: 841.89,
+      );
+      expect(letterRect.height, closeTo(770.36, 0.5));
+      expect(letterRect.width, closeTo(595.28, 0.01));
+      expect(letterRect.left, closeTo(0.0, 0.01));
+      expect(letterRect.top, closeTo((841.89 - letterRect.height) * 0.5, 0.05));
+
+      // 2. 16:9 Slide (1920x1080) centered on A4 landscape (841.89x595.28)
+      final slideRect = PdfExportService.computeCenteredPdfBgRect(
+        imageWidth: 1920,
+        imageHeight: 1080,
+        pageWidth: 841.89,
+        pageHeight: 595.28,
+      );
+      expect(slideRect.width, closeTo(841.89, 0.01));
+      expect(slideRect.height, closeTo(473.56, 0.2));
+      expect(slideRect.left, closeTo(0.0, 0.01));
+      expect(slideRect.top, closeTo((595.28 - slideRect.height) * 0.5, 0.05));
+
+      // 3. Exact A4 portrait (1600x2263) -> near zero padding
+      final a4Rect = PdfExportService.computeCenteredPdfBgRect(
+        imageWidth: 1600,
+        imageHeight: 2263,
+        pageWidth: 595.28,
+        pageHeight: 841.89,
+      );
+      expect(a4Rect.left, lessThan(0.2));
+      expect(a4Rect.top, lessThan(0.2));
+
+      // 4. Tall narrow page (600x1200) -> horizontal letterbox margins equal
+      final tallRect = PdfExportService.computeCenteredPdfBgRect(
+        imageWidth: 600,
+        imageHeight: 1200,
+        pageWidth: 595.28,
+        pageHeight: 841.89,
+      );
+      expect(tallRect.height, closeTo(841.89, 0.01));
+      expect(tallRect.width, closeTo(420.945, 0.05));
+      expect(tallRect.top, closeTo(0.0, 0.01));
+      expect(tallRect.left, closeTo((595.28 - tallRect.width) * 0.5, 0.05));
+
+      // 5. Full buildNotebookPdfBytes (onProgress: null -> Isolate.run path) with synthetic US Letter PNG
+      final tempDir = Directory.systemTemp.createTempSync('chemnote_pdf_center_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final rec = ui.PictureRecorder();
+      final c = Canvas(rec, const Rect.fromLTWH(0, 0, 170, 220));
+      c.drawRect(
+        const Rect.fromLTWH(0, 0, 170, 220),
+        Paint()..color = const Color(0xFFFFFFFF),
+      );
+      c.drawRect(
+        const Rect.fromLTWH(10, 10, 150, 40),
+        Paint()..color = const Color(0xFF1E40AF),
+      );
+      final pic = rec.endRecording();
+      final uiImg = await pic.toImage(170, 220);
+      final pngData = await uiImg.toByteData(format: ui.ImageByteFormat.png);
+      pic.dispose();
+      uiImg.dispose();
+      final pngFile = File(
+        '${tempDir.path}${Platform.pathSeparator}letter_page_1.png',
+      );
+      await pngFile.writeAsBytes(pngData!.buffer.asUint8List(), flush: true);
+
+      final now = DateTime.utc(2026, 12, 16, 12, 0);
+      final nb = Notebook(
+        id: 'nb-centered-pdf',
+        title: 'Centered Non-A4 PDF Test',
+        pages: [
+          NotePage(
+            id: 'p-letter',
+            index: 0,
+            pdfBackgroundPath: pngFile.path,
+            pdfPageNumber: 1,
+            strokes: [
+              Stroke(
+                id: 's-align',
+                toolType: ToolType.fountainPen,
+                colorValue: 0xFF1D4ED8,
+                width: 2.5,
+                points: const [
+                  StrokePoint(x: 100, y: 120, pressure: 0.7, timestamp: 1),
+                  StrokePoint(x: 240, y: 120, pressure: 0.7, timestamp: 2),
+                ],
+              ),
+            ],
+            updatedAt: now,
+          ),
+        ],
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      final pdfBytes = await PdfExportService().buildNotebookPdfBytes(nb);
+      expect(pdfBytes.length, greaterThan(500));
+      expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
     });
   });
 }

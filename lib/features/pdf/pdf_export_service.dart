@@ -1,7 +1,9 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
@@ -36,24 +38,109 @@ class PdfExportService {
   static const String kWatermarkFontAsset =
       'assets/fonts/CormorantGaramond-SemiBoldItalic.ttf';
   static pw.Font? _cachedWatermarkFont;
+  static Uint8List? _cachedWatermarkFontBytes;
 
-  Future<pw.Font?> _loadWatermarkFont() async {
-    if (_cachedWatermarkFont != null) return _cachedWatermarkFont;
+  Future<Uint8List?> _loadWatermarkFontBytes() async {
+    if (_cachedWatermarkFontBytes != null) return _cachedWatermarkFontBytes;
     try {
       final data = await rootBundle.load(kWatermarkFontAsset);
-      _cachedWatermarkFont = pw.Font.ttf(data);
-      return _cachedWatermarkFont;
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
+      _cachedWatermarkFontBytes = bytes;
+      return bytes;
     } catch (_) {
       try {
         final file = File(kWatermarkFontAsset);
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          _cachedWatermarkFont = pw.Font.ttf(ByteData.sublistView(bytes));
-          return _cachedWatermarkFont;
+          _cachedWatermarkFontBytes = bytes;
+          return bytes;
         }
       } catch (_) {}
       return null;
     }
+  }
+
+  Future<pw.Font?> _loadWatermarkFont() async {
+    if (_cachedWatermarkFont != null) return _cachedWatermarkFont;
+    final bytes = await _loadWatermarkFontBytes();
+    if (bytes == null) return null;
+    _cachedWatermarkFont = pw.Font.ttf(ByteData.sublistView(bytes));
+    return _cachedWatermarkFont;
+  }
+
+  /// Computes exact centered destination rectangle for fitting an imported PDF
+  /// background image into [pageWidth] × [pageHeight] matching Flutter's
+  /// `BoxFit.contain` + `Alignment.center`.
+  static ({double left, double top, double width, double height})
+      computeCenteredPdfBgRect({
+    required double imageWidth,
+    required double imageHeight,
+    required double pageWidth,
+    required double pageHeight,
+  }) {
+    final double scale = math.min(
+      pageWidth / imageWidth,
+      pageHeight / imageHeight,
+    );
+    final double dstW = imageWidth * scale;
+    final double dstH = imageHeight * scale;
+    final double padX = math.max(0.0, (pageWidth - dstW) * 0.5);
+    final double padY = math.max(0.0, (pageHeight - dstH) * 0.5);
+    return (left: padX, top: padY, width: dstW, height: dstH);
+  }
+
+  pw.Widget _buildCenteredPdfBackground(
+    pw.MemoryImage pdfBgImage,
+    PdfPageFormat pageFormat,
+  ) {
+    final int? imgW = pdfBgImage.width;
+    final int? imgH = pdfBgImage.height;
+    if (imgW != null && imgW > 0 && imgH != null && imgH > 0) {
+      final rect = computeCenteredPdfBgRect(
+        imageWidth: imgW.toDouble(),
+        imageHeight: imgH.toDouble(),
+        pageWidth: pageFormat.width,
+        pageHeight: pageFormat.height,
+      );
+      return pw.Positioned(
+        left: rect.left,
+        right: rect.left,
+        top: rect.top,
+        bottom: rect.top,
+        child: pw.Image(
+          pdfBgImage,
+          width: rect.width,
+          height: rect.height,
+          fit: pw.BoxFit.fill,
+        ),
+      );
+    }
+    return pw.Positioned.fill(
+      child: pw.Center(
+        child: pw.Image(pdfBgImage, fit: pw.BoxFit.contain),
+      ),
+    );
+  }
+
+  static Future<Uint8List> _buildNotebookPdfBytesIsolate(
+    Notebook notebook, {
+    required double canvasWidth,
+    required double canvasHeight,
+    Uint8List? watermarkFontBytes,
+  }) {
+    final pw.Font? font = watermarkFontBytes != null
+        ? pw.Font.ttf(ByteData.sublistView(watermarkFontBytes))
+        : null;
+    return PdfExportService()._buildNotebookPdfBytesInternal(
+      notebook,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      preloadedWatermarkFont: font,
+      watermarkAlreadyResolved: true,
+    );
   }
 
   /// Tạo dữ liệu nhị phân PDF nhiều trang từ một `Notebook`.
@@ -62,6 +149,47 @@ class PdfExportService {
     double canvasWidth = defaultCanvasWidth,
     double canvasHeight = defaultCanvasHeight,
     PdfExportProgressCallback? onProgress,
+  }) async {
+    final pages = notebook.pages;
+    final bool needsWatermark = pages.any(
+      (p) =>
+          !(p.isInfiniteWhiteboard || notebook.isWhiteboard) &&
+          (p.pdfBackgroundPath == null || p.pdfBackgroundPath!.isEmpty) &&
+          p.templateType == PaperTemplateType.sageRibbon,
+    );
+
+    if (onProgress == null && !kIsWeb) {
+      final Uint8List? fontBytes =
+          needsWatermark ? await _loadWatermarkFontBytes() : null;
+      try {
+        return await Isolate.run(
+          () => _buildNotebookPdfBytesIsolate(
+            notebook,
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight,
+            watermarkFontBytes: fontBytes,
+          ),
+        );
+      } catch (_) {
+        // Fallback to in-isolate execution if Isolate.run fails in test/platform env.
+      }
+    }
+
+    return _buildNotebookPdfBytesInternal(
+      notebook,
+      canvasWidth: canvasWidth,
+      canvasHeight: canvasHeight,
+      onProgress: onProgress,
+    );
+  }
+
+  Future<Uint8List> _buildNotebookPdfBytesInternal(
+    Notebook notebook, {
+    double canvasWidth = defaultCanvasWidth,
+    double canvasHeight = defaultCanvasHeight,
+    PdfExportProgressCallback? onProgress,
+    pw.Font? preloadedWatermarkFont,
+    bool watermarkAlreadyResolved = false,
   }) async {
     final doc = pw.Document(
       title: notebook.title,
@@ -89,8 +217,11 @@ class PdfExportService {
           (p.pdfBackgroundPath == null || p.pdfBackgroundPath!.isEmpty) &&
           p.templateType == PaperTemplateType.sageRibbon,
     );
-    final pw.Font? watermarkFont =
-        needsWatermark ? await _loadWatermarkFont() : null;
+    final pw.Font? watermarkFont = !needsWatermark
+        ? null
+        : (watermarkAlreadyResolved
+            ? preloadedWatermarkFont
+            : await _loadWatermarkFont());
 
     // Bộ nhớ đệm ảnh đã giải mã theo đường dẫn tệp để tránh đọc lại đĩa nhiều lần.
     final imageCache = <String, pw.MemoryImage>{};
@@ -164,9 +295,7 @@ class PdfExportService {
                 children: [
                   // 1. Ảnh nền PDF gốc hoặc mẫu giấy Hóa học
                   if (pdfBgImage != null)
-                    pw.Positioned.fill(
-                      child: pw.Image(pdfBgImage, fit: pw.BoxFit.contain),
-                    )
+                    _buildCenteredPdfBackground(pdfBgImage, pageFormat)
                   else
                     pw.Positioned.fill(
                       child: pw.CustomPaint(

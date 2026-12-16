@@ -25,30 +25,24 @@ class _CachedStrokeGeometry {
   _CachedStrokeGeometry(this.filteredPts);
 }
 
-class _LiveInkPrefixCache {
+class _LiveInkPathCache {
   final String strokeId;
   final ToolType toolType;
   final int colorValue;
   final double width;
-  final Size pageSize;
-  final int prefixCount;
-  final double? lastBucketWidth;
-  final ui.Picture picture;
+  int rawCount = 0;
+  final List<StrokePoint> filteredPts = <StrokePoint>[];
+  int settledCount = 0;
+  double? lastBucketWidth;
+  Path? settledBallpointPath;
+  final List<_WidthPathRun> settledRuns = <_WidthPathRun>[];
 
-  const _LiveInkPrefixCache({
+  _LiveInkPathCache({
     required this.strokeId,
     required this.toolType,
     required this.colorValue,
     required this.width,
-    required this.pageSize,
-    required this.prefixCount,
-    required this.lastBucketWidth,
-    required this.picture,
   });
-
-  void dispose() {
-    picture.dispose();
-  }
 }
 
 /// Layer 1 (Cached in RepaintBoundary): Renders committed elements of a [NotePage]:
@@ -63,17 +57,16 @@ class CanvasPainter extends CustomPainter {
   static final Expando<_CachedStrokeGeometry> _geometryCache =
       Expando<_CachedStrokeGeometry>('stroke_geom');
   static final Expando<Rect> _boundsCache = Expando<Rect>('stroke_bounds');
-  static _LiveInkPrefixCache? _liveInkPrefixCache;
+  static _LiveInkPathCache? _liveInkPathCache;
 
-  /// Clears any cached live-stroke prefix [ui.Picture] when a stroke ends or cancels.
+  /// Clears any cached live-stroke path state when a stroke ends or cancels.
   static void clearLiveStrokeCache() {
-    _liveInkPrefixCache?.dispose();
-    _liveInkPrefixCache = null;
+    _liveInkPathCache = null;
   }
 
-  /// Renders the active live stroke in O(1) amortized time by caching settled
-  /// 24-point prefixes of opaque strokes into a [ui.Picture] and only rebuilding
-  /// the last few tail points on each 144Hz/240Hz stylus sample.
+  /// Renders the active live stroke in O(1) amortized time by incrementally
+  /// caching settled 24-point prefixes into reusable [Path] objects (zero nested
+  /// [ui.Picture]s) and rebuilding only the short tail on each stylus sample.
   static void paintLiveInkStroke(
     Canvas canvas,
     Size pageSize,
@@ -84,70 +77,78 @@ class CanvasPainter extends CustomPainter {
         (stroke.toolType == ToolType.fountainPen ||
             stroke.toolType == ToolType.ballpointPen ||
             stroke.toolType == ToolType.brushPen) &&
-        stroke.points.length >= 36 &&
-        !pageSize.isEmpty;
+        stroke.points.length >= 36;
     if (!canPrefixCache) {
-      if (_liveInkPrefixCache != null &&
-          _liveInkPrefixCache!.strokeId != stroke.id) {
+      if (_liveInkPathCache != null &&
+          _liveInkPathCache!.strokeId != stroke.id) {
         clearLiveStrokeCache();
       }
       paintInkStroke(canvas, stroke, isSelected: false, isLive: true);
       return;
     }
 
-    final List<StrokePoint> pts = _filterRenderPoints(stroke.points);
-    if (pts.length < 32) {
-      paintInkStroke(canvas, stroke, isSelected: false, isLive: true);
-      return;
-    }
-
-    final int targetPrefixCount = ((pts.length - 8) ~/ 24) * 24;
-    if (targetPrefixCount < 24 || targetPrefixCount >= pts.length - 6) {
-      paintInkStroke(canvas, stroke, isSelected: false, isLive: true);
-      return;
-    }
-
-    _LiveInkPrefixCache? cache = _liveInkPrefixCache;
-    final bool cacheMatchesStroke = cache != null &&
+    _LiveInkPathCache? cache = _liveInkPathCache;
+    final bool cacheValid = cache != null &&
         cache.strokeId == stroke.id &&
         cache.toolType == stroke.toolType &&
         cache.colorValue == stroke.colorValue &&
         cache.width == stroke.width &&
-        cache.pageSize == pageSize &&
-        cache.prefixCount <= targetPrefixCount;
-
-    if (!cacheMatchesStroke) {
-      clearLiveStrokeCache();
-      cache = null;
+        stroke.points.length >= cache.rawCount;
+    if (!cacheValid) {
+      cache = _LiveInkPathCache(
+        strokeId: stroke.id,
+        toolType: stroke.toolType,
+        colorValue: stroke.colorValue,
+        width: stroke.width,
+      );
+      _liveInkPathCache = cache;
     }
 
-    if (cache == null || cache.prefixCount < targetPrefixCount) {
-      final recorder = ui.PictureRecorder();
-      final recCanvas = Canvas(
-        recorder,
-        Offset.zero & pageSize,
-      );
-      double? bucketWidth = cache?.lastBucketWidth;
-      final Color inkColor = Color(stroke.colorValue);
-
-      if (stroke.toolType == ToolType.ballpointPen) {
-        final int startIdx = cache?.prefixCount ?? 0;
-        if (cache != null) {
-          recCanvas.drawPicture(cache.picture);
+    // Incrementally filter only newly arrived stylus points (O(1) per sample)
+    const double minDistSq = 0.35 * 0.35;
+    final List<StrokePoint> filtered = cache.filteredPts;
+    for (int i = cache.rawCount; i < stroke.points.length; i++) {
+      final StrokePoint incoming = stroke.points[i];
+      if (filtered.isEmpty) {
+        filtered.add(incoming);
+      } else {
+        final StrokePoint prev = filtered.last;
+        final double dx = incoming.x - prev.x;
+        final double dy = incoming.y - prev.y;
+        if (dx * dx + dy * dy >= minDistSq) {
+          filtered.add(incoming);
         }
-        final path = Path();
+      }
+    }
+    cache.rawCount = stroke.points.length;
+
+    if (filtered.length < 32) {
+      paintInkStroke(canvas, stroke, isSelected: false, isLive: true);
+      return;
+    }
+
+    final int targetSettled = ((filtered.length - 8) ~/ 24) * 24;
+    if (targetSettled < 24 || targetSettled >= filtered.length - 6) {
+      paintInkStroke(canvas, stroke, isSelected: false, isLive: true);
+      return;
+    }
+
+    if (cache.settledCount < targetSettled) {
+      final int startIdx = cache.settledCount;
+      if (stroke.toolType == ToolType.ballpointPen) {
+        final Path bpPath = cache.settledBallpointPath ?? Path();
         if (startIdx == 0) {
           final firstMid = Offset(
-            (pts[0].x + pts[1].x) * 0.5,
-            (pts[0].y + pts[1].y) * 0.5,
+            (filtered[0].x + filtered[1].x) * 0.5,
+            (filtered[0].y + filtered[1].y) * 0.5,
           );
-          path
-            ..moveTo(pts[0].x, pts[0].y)
+          bpPath
+            ..moveTo(filtered[0].x, filtered[0].y)
             ..lineTo(firstMid.dx, firstMid.dy);
-          for (int i = 1; i < targetPrefixCount; i++) {
-            final p = pts[i];
-            final next = pts[i + 1];
-            path.quadraticBezierTo(
+          for (int i = 1; i < targetSettled; i++) {
+            final p = filtered[i];
+            final next = filtered[i + 1];
+            bpPath.quadraticBezierTo(
               p.x,
               p.y,
               (p.x + next.x) * 0.5,
@@ -156,14 +157,14 @@ class CanvasPainter extends CustomPainter {
           }
         } else {
           final startMid = Offset(
-            (pts[startIdx - 1].x + pts[startIdx].x) * 0.5,
-            (pts[startIdx - 1].y + pts[startIdx].y) * 0.5,
+            (filtered[startIdx - 1].x + filtered[startIdx].x) * 0.5,
+            (filtered[startIdx - 1].y + filtered[startIdx].y) * 0.5,
           );
-          path.moveTo(startMid.dx, startMid.dy);
-          for (int i = startIdx; i < targetPrefixCount; i++) {
-            final p = pts[i];
-            final next = pts[i + 1];
-            path.quadraticBezierTo(
+          bpPath.moveTo(startMid.dx, startMid.dy);
+          for (int i = startIdx; i < targetSettled; i++) {
+            final p = filtered[i];
+            final next = filtered[i + 1];
+            bpPath.quadraticBezierTo(
               p.x,
               p.y,
               (p.x + next.x) * 0.5,
@@ -171,32 +172,17 @@ class CanvasPainter extends CustomPainter {
             );
           }
         }
-        recCanvas.drawPath(
-          path,
-          Paint()
-            ..color = inkColor
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = stroke.width.clamp(0.6, 40.0)
-            ..strokeCap = StrokeCap.round
-            ..strokeJoin = StrokeJoin.round
-            ..isAntiAlias = true,
-        );
+        cache.settledBallpointPath = bpPath;
       } else {
-        final int startIdx = cache?.prefixCount ?? 0;
-        if (cache != null) {
-          recCanvas.drawPicture(cache.picture);
-        }
-        // Compute smoothed widths on just the newly settled slice (+6 safety overlap before, +6 after)
         final int sliceStart = math.max(0, startIdx - 6);
-        final int sliceEnd = math.min(pts.length, targetPrefixCount + 6);
+        final int sliceEnd = math.min(filtered.length, targetSettled + 6);
         final List<double> sliceWidths = _computeSmoothedStrokeWidths(
-          pts.sublist(sliceStart, sliceEnd),
+          filtered.sublist(sliceStart, sliceEnd),
           stroke,
         );
         double wAt(int globalIdx) => sliceWidths[globalIdx - sliceStart];
 
         const double bucketThreshold = 0.14;
-        final runs = <_WidthPathRun>[];
         Offset prevMid;
         double activeBucket;
         Path activePath;
@@ -204,84 +190,72 @@ class CanvasPainter extends CustomPainter {
 
         if (startIdx == 0) {
           final firstMid = Offset(
-            (pts[0].x + pts[1].x) * 0.5,
-            (pts[0].y + pts[1].y) * 0.5,
+            (filtered[0].x + filtered[1].x) * 0.5,
+            (filtered[0].y + filtered[1].y) * 0.5,
           );
-          activeBucket = (((wAt(0) + wAt(1)) * 0.5) * 10.0).roundToDouble() / 10.0;
+          activeBucket =
+              (((wAt(0) + wAt(1)) * 0.5) * 10.0).roundToDouble() / 10.0;
           activePath = Path()
-            ..moveTo(pts[0].x, pts[0].y)
+            ..moveTo(filtered[0].x, filtered[0].y)
             ..lineTo(firstMid.dx, firstMid.dy);
           prevMid = firstMid;
           loopStart = 1;
         } else {
           prevMid = Offset(
-            (pts[startIdx - 1].x + pts[startIdx].x) * 0.5,
-            (pts[startIdx - 1].y + pts[startIdx].y) * 0.5,
+            (filtered[startIdx - 1].x + filtered[startIdx].x) * 0.5,
+            (filtered[startIdx - 1].y + filtered[startIdx].y) * 0.5,
           );
-          activeBucket =
-              bucketWidth ?? ((wAt(startIdx) * 10.0).roundToDouble() / 10.0);
+          activeBucket = cache.lastBucketWidth ??
+              ((wAt(startIdx) * 10.0).roundToDouble() / 10.0);
           activePath = Path()..moveTo(prevMid.dx, prevMid.dy);
           loopStart = startIdx;
         }
 
-        for (int i = loopStart; i < targetPrefixCount; i++) {
-          final p = pts[i];
-          final next = pts[i + 1];
+        for (int i = loopStart; i < targetSettled; i++) {
+          final p = filtered[i];
+          final next = filtered[i + 1];
           final nextMid = Offset((p.x + next.x) * 0.5, (p.y + next.y) * 0.5);
           final double rw = wAt(i);
           if ((rw - activeBucket).abs() > bucketThreshold) {
-            runs.add(_WidthPathRun(activeBucket, activePath));
+            cache.settledRuns.add(_WidthPathRun(activeBucket, activePath));
             activeBucket = (rw * 10.0).roundToDouble() / 10.0;
             activePath = Path()..moveTo(prevMid.dx, prevMid.dy);
           }
           activePath.quadraticBezierTo(p.x, p.y, nextMid.dx, nextMid.dy);
           prevMid = nextMid;
         }
-        runs.add(_WidthPathRun(activeBucket, activePath));
-        bucketWidth = activeBucket;
-
-        final segPaint = Paint()
-          ..color = inkColor
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round
-          ..isAntiAlias = true;
-        for (final run in runs) {
-          segPaint.strokeWidth = run.width;
-          recCanvas.drawPath(run.path, segPaint);
-        }
+        cache.settledRuns.add(_WidthPathRun(activeBucket, activePath));
+        cache.lastBucketWidth = activeBucket;
       }
-
-      final ui.Picture nextPic = recorder.endRecording();
-      cache?.dispose();
-      cache = _LiveInkPrefixCache(
-        strokeId: stroke.id,
-        toolType: stroke.toolType,
-        colorValue: stroke.colorValue,
-        width: stroke.width,
-        pageSize: pageSize,
-        prefixCount: targetPrefixCount,
-        lastBucketWidth: bucketWidth,
-        picture: nextPic,
-      );
-      _liveInkPrefixCache = cache;
+      cache.settledCount = targetSettled;
     }
 
-    // 1. Replay settled prefix in O(1) GPU call
-    canvas.drawPicture(cache.picture);
-
-    // 2. Render only the short live tail from targetPrefixCount..pts.last
     final Color inkColor = Color(stroke.colorValue);
-    final Offset startMid = Offset(
-      (pts[targetPrefixCount - 1].x + pts[targetPrefixCount].x) * 0.5,
-      (pts[targetPrefixCount - 1].y + pts[targetPrefixCount].y) * 0.5,
+    final StrokePoint rawTip = stroke.points.last;
+    final StrokePoint filteredTip = filtered.last;
+    final bool appendRawTip = (rawTip.x - filteredTip.x).abs() > 0.01 ||
+        (rawTip.y - filteredTip.y).abs() > 0.01;
+    final int tailStart = cache.settledCount;
+    final Offset tailStartMid = Offset(
+      (filtered[tailStart - 1].x + filtered[tailStart].x) * 0.5,
+      (filtered[tailStart - 1].y + filtered[tailStart].y) * 0.5,
     );
 
     if (stroke.toolType == ToolType.ballpointPen) {
-      final tailPath = Path()..moveTo(startMid.dx, startMid.dy);
-      for (int i = targetPrefixCount; i < pts.length - 1; i++) {
-        final p = pts[i];
-        final next = pts[i + 1];
+      final paint = Paint()
+        ..color = inkColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke.width.clamp(0.6, 40.0)
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true;
+      if (cache.settledBallpointPath != null) {
+        canvas.drawPath(cache.settledBallpointPath!, paint);
+      }
+      final tailPath = Path()..moveTo(tailStartMid.dx, tailStartMid.dy);
+      for (int i = tailStart; i < filtered.length - 1; i++) {
+        final p = filtered[i];
+        final next = filtered[i + 1];
         tailPath.quadraticBezierTo(
           p.x,
           p.y,
@@ -289,39 +263,44 @@ class CanvasPainter extends CustomPainter {
           (p.y + next.y) * 0.5,
         );
       }
-      tailPath.lineTo(pts.last.x, pts.last.y);
-      canvas.drawPath(
-        tailPath,
-        Paint()
-          ..color = inkColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = stroke.width.clamp(0.6, 40.0)
-          ..strokeCap = StrokeCap.round
-          ..strokeJoin = StrokeJoin.round
-          ..isAntiAlias = true,
-      );
+      tailPath.lineTo(filteredTip.x, filteredTip.y);
+      if (appendRawTip) {
+        tailPath.lineTo(rawTip.x, rawTip.y);
+      }
+      canvas.drawPath(tailPath, paint);
       return;
     }
 
-    final int sliceStart = math.max(0, targetPrefixCount - 6);
+    final segPaint = Paint()
+      ..color = inkColor
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+    for (final run in cache.settledRuns) {
+      segPaint.strokeWidth = run.width;
+      canvas.drawPath(run.path, segPaint);
+    }
+
+    final int tailSliceStart = math.max(0, tailStart - 6);
     final List<double> tailWidths = _computeSmoothedStrokeWidths(
-      pts.sublist(sliceStart),
+      filtered.sublist(tailSliceStart),
       stroke,
     );
-    double wAt(int globalIdx) => tailWidths[globalIdx - sliceStart];
+    double tailWAt(int globalIdx) => tailWidths[globalIdx - tailSliceStart];
 
     const double bucketThreshold = 0.14;
     final tailRuns = <_WidthPathRun>[];
     double activeBucket = cache.lastBucketWidth ??
-        ((wAt(targetPrefixCount) * 10.0).roundToDouble() / 10.0);
-    Path activePath = Path()..moveTo(startMid.dx, startMid.dy);
-    Offset prevMid = startMid;
+        ((tailWAt(tailStart) * 10.0).roundToDouble() / 10.0);
+    Path activePath = Path()..moveTo(tailStartMid.dx, tailStartMid.dy);
+    Offset prevMid = tailStartMid;
 
-    for (int i = targetPrefixCount; i < pts.length - 1; i++) {
-      final p = pts[i];
-      final next = pts[i + 1];
+    for (int i = tailStart; i < filtered.length - 1; i++) {
+      final p = filtered[i];
+      final next = filtered[i + 1];
       final nextMid = Offset((p.x + next.x) * 0.5, (p.y + next.y) * 0.5);
-      final double rw = wAt(i);
+      final double rw = tailWAt(i);
       if ((rw - activeBucket).abs() > bucketThreshold) {
         tailRuns.add(_WidthPathRun(activeBucket, activePath));
         activeBucket = (rw * 10.0).roundToDouble() / 10.0;
@@ -331,21 +310,18 @@ class CanvasPainter extends CustomPainter {
       prevMid = nextMid;
     }
     final double lastWidth =
-        (wAt(pts.length - 2) + wAt(pts.length - 1)) * 0.5;
+        (tailWAt(filtered.length - 2) + tailWAt(filtered.length - 1)) * 0.5;
     if ((lastWidth - activeBucket).abs() > bucketThreshold) {
       tailRuns.add(_WidthPathRun(activeBucket, activePath));
       activeBucket = (lastWidth * 10.0).roundToDouble() / 10.0;
       activePath = Path()..moveTo(prevMid.dx, prevMid.dy);
     }
-    activePath.lineTo(pts.last.x, pts.last.y);
+    activePath.lineTo(filteredTip.x, filteredTip.y);
+    if (appendRawTip) {
+      activePath.lineTo(rawTip.x, rawTip.y);
+    }
     tailRuns.add(_WidthPathRun(activeBucket, activePath));
 
-    final segPaint = Paint()
-      ..color = inkColor
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
     for (final run in tailRuns) {
       segPaint.strokeWidth = run.width;
       canvas.drawPath(run.path, segPaint);

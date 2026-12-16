@@ -176,17 +176,20 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.3 with APK
+      - name: Publish Release v3.16.4 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.3
-          name: "ChemNote Pro v3.16.3 (Viết bút mượt 144Hz tức thì khi qua trang mới & ở cuối trang)"
+          tag_name: v3.16.4
+          name: "ChemNote Pro v3.16.4 (Bút viết mượt 144Hz, Xuất PDF căn chuẩn trang & Sửa bóng ảnh đã cắt)"
           body: |
-            ### ChemNote Pro v3.16.3
-            - **Khắc phục triệt để tình trạng nét bút lâu lâu bị delay / hiện nét trễ (đặc biệt khi mới qua trang mới và ở cuối mỗi trang):**
-              - Ngăn `InteractiveViewer` dựng lại (`_bumpViewportGate`) khi ngòi bút chạm/nhấc lên trong chế độ cuộn dọc (`useSmartVerticalPan`), triệt tiêu giật khựng ở frame đầu tiên của nét bút.
-              - Chuyển khung cửa sổ trang (`_WindowedPageSlot`) và lớp mực trực tiếp Layer 2 (`_LiveStrokeLayerSlot`) sang cập nhật cô lập từng trang — chuyển trang hoặc đặt bút ở cuối trang không còn rebuild các trang đang hiển thị hay `RepaintBoundary` của `ActiveStrokePainter`.
-              - Thêm bộ nhớ đệm tiền tố tăng dần `O(1)` (`paintLiveInkStroke` + `ui.Picture`) cho nét viết dài ở 144Hz/240Hz để mọi nét dài đều mượt tức thì.
+            ### ChemNote Pro v3.16.4
+            - **Loại bỏ hiện tượng delay hiển thị nét bút (1–2s) khi đang viết:**
+              - Thay bộ nhớ đệm nét trực tiếp `paintLiveInkStroke` sang `Path` tăng dần thuần Dart (loại bỏ lồng `ui.Picture` và `dispose()` đồng bộ giữa lúc GPU đang vẽ ở chế độ Impeller).
+              - Đưa tác vụ dựng PDF nền (`buildNotebookPdfBytes`) ra Isolate phụ khi đồng bộ tự động và gia hạn thời gian chờ viết tay lên 3.5 giây (`isUserWritingBusy`) để tránh khựng UI thread giữa các chữ.
+            - **Sửa lỗi lệch/dịch nét bút trên trang PDF khi xuất PDF & xem trên Google Drive:**
+              - Căn giữa chính xác ảnh nền PDF không phải chuẩn A4 (`computeCenteredPdfBgRect`) tương khớp 1:1 với màn hình soạn thảo, hết hẳn hiện tượng đẩy chữ viết tay lệch lên trên.
+            - **Sửa lỗi hiện bóng ảnh gốc chưa cắt khi mở lại app trên các trang từng chèn ảnh:**
+              - Gỡ fallback `Image.file` ở lớp nền ảnh chưa chọn (đã có `CanvasPainter` vẽ đúng vùng cắt) và phản ứng tức thì theo bộ giải mã `_elementImageCache` ở chế độ chọn/cắt.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true
