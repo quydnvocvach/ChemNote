@@ -32,6 +32,8 @@ import android.speech.tts.TextToSpeech
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -153,6 +155,7 @@ class MainActivity : FlutterActivity() {
             resetNativePalmShieldTransientState()
         } else {
             hideSystemStatusBar()
+            enableHighestRefreshRate()
             enableUnbufferedStylusInput()
         }
         super.onWindowFocusChanged(hasFocus)
@@ -321,6 +324,12 @@ class MainActivity : FlutterActivity() {
                         editorStylusPanMode = stylusPanMode
                         if (!enabled) {
                             suppressCurrentTouchStream = false
+                            if (nativeSynthesizedStylusActive) {
+                                dispatchSynthesizedStylusEnd(
+                                    MotionEvent.ACTION_CANCEL,
+                                    SystemClock.uptimeMillis(),
+                                )
+                            }
                             isNativeStylusDown = false
                             isNativeStylusHovering = false
                             lastNativeStylusHoverMs = 0L
@@ -985,6 +994,41 @@ class MainActivity : FlutterActivity() {
         if (changed) {
             window.attributes = params
         }
+        applySurfaceFrameRate(targetHz)
+    }
+
+    private fun applySurfaceFrameRate(targetHz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val decor = window?.decorView ?: return
+        val flutterView = findFlutterView(decor) ?: return
+        val surfaceView = findSurfaceViewRecursive(flutterView) ?: return
+        val surface = surfaceView.holder?.surface ?: return
+        if (!surface.isValid) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                surface.setFrameRate(
+                    targetHz,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            } else {
+                surface.setFrameRate(
+                    targetHz,
+                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                )
+            }
+        }
+    }
+
+    private fun findSurfaceViewRecursive(view: View): SurfaceView? {
+        if (view is SurfaceView) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val found = findSurfaceViewRecursive(view.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
     }
 
     /**
@@ -1076,6 +1120,9 @@ class MainActivity : FlutterActivity() {
                 MotionEvent.ACTION_HOVER_ENTER,
                 MotionEvent.ACTION_HOVER_MOVE -> {
                     // Hovering stylus physically cannot be resting on screen; heal any missed ACTION_UP.
+                    if (nativeSynthesizedStylusActive) {
+                        dispatchSynthesizedStylusEnd(MotionEvent.ACTION_CANCEL, ev.eventTime)
+                    }
                     isNativeStylusDown = false
                     isNativeStylusHovering = true
                     lastNativeStylusHoverMs = now
@@ -1102,18 +1149,7 @@ class MainActivity : FlutterActivity() {
         // never let a stale suppressed palm stream swallow a new finger scroll.
         if (action == MotionEvent.ACTION_DOWN && suppressCurrentTouchStream) {
             if (nativeSynthesizedStylusActive) {
-                val cancelEv = MotionEvent.obtain(
-                    nativeSynthesizedStylusDownTime,
-                    ev.eventTime,
-                    MotionEvent.ACTION_CANCEL,
-                    lastSynthesizedStylusX,
-                    lastSynthesizedStylusY,
-                    0,
-                )
-                dispatchSynthesizedMotionEvent(cancelEv)
-                nativeSynthesizedStylusActive = false
-                nativeSynthesizedStylusPointerId = -1
-                isNativeStylusDown = false
+                dispatchSynthesizedStylusEnd(MotionEvent.ACTION_CANCEL, ev.eventTime)
             }
             suppressCurrentTouchStream = false
         }
@@ -1205,18 +1241,7 @@ class MainActivity : FlutterActivity() {
             }
 
             if (nativeSynthesizedStylusActive) {
-                val upEv = MotionEvent.obtain(
-                    nativeSynthesizedStylusDownTime,
-                    ev.eventTime,
-                    MotionEvent.ACTION_UP,
-                    lastSynthesizedStylusX,
-                    lastSynthesizedStylusY,
-                    0,
-                )
-                dispatchSynthesizedMotionEvent(upEv)
-                nativeSynthesizedStylusActive = false
-                nativeSynthesizedStylusPointerId = -1
-                isNativeStylusDown = false
+                dispatchSynthesizedStylusEnd(MotionEvent.ACTION_UP, ev.eventTime)
             }
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 suppressCurrentTouchStream = false
@@ -1272,11 +1297,9 @@ class MainActivity : FlutterActivity() {
             }
             val inCooldown = lastNativeStylusActiveMs > 0L &&
                 (now - lastNativeStylusActiveMs) < STYLUS_PALM_COOLDOWN_MS
-            val stylusEngaged = isNativeStylusDown || hoverFresh || inCooldown
+            // Never swallow a fresh finger swipe merely because M-Pencil 3 hovered above glass.
+            val stylusEngaged = isNativeStylusDown || inCooldown
             val hasPalm = hasNativePalmPointer(ev)
-            if (ev.pointerCount >= 2 && !isNativeStylusDown && !hasPalm) {
-                return super.dispatchTouchEvent(ev)
-            }
             if (isInsideCanvasShieldRect(ev.x, ev.y) && (stylusEngaged || hasPalm)) {
                 suppressCurrentTouchStream = true
                 return true
@@ -1354,13 +1377,55 @@ class MainActivity : FlutterActivity() {
         dispatchSynthesizedMotionEvent(synthetic)
     }
 
+    private fun dispatchSynthesizedStylusEnd(action: Int, eventTime: Long) {
+        if (!nativeSynthesizedStylusActive) return
+        val pid = if (nativeSynthesizedStylusPointerId >= 0) nativeSynthesizedStylusPointerId else 0
+        val prop = MotionEvent.PointerProperties().apply {
+            id = pid
+            toolType = MotionEvent.TOOL_TYPE_STYLUS
+        }
+        val coords = MotionEvent.PointerCoords().apply {
+            x = lastSynthesizedStylusX
+            y = lastSynthesizedStylusY
+            pressure = 0f
+            size = 0f
+        }
+        val endEv = MotionEvent.obtain(
+            nativeSynthesizedStylusDownTime,
+            eventTime,
+            action,
+            1,
+            arrayOf(prop),
+            arrayOf(coords),
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_STYLUS,
+            0,
+        )
+        dispatchSynthesizedMotionEvent(endEv)
+        nativeSynthesizedStylusActive = false
+        nativeSynthesizedStylusPointerId = -1
+        isNativeStylusDown = false
+    }
+
     private fun dispatchUnrolledStylusMove(ev: MotionEvent) {
         val count = ev.pointerCount
         val props = Array(count) { i ->
             MotionEvent.PointerProperties().also { ev.getPointerProperties(i, it) }
         }
         val coords = Array(count) { MotionEvent.PointerCoords() }
-        for (h in 0 until ev.historySize) {
+        // Cap backlog burst amplification after a stalled frame: keep normal 240Hz unrolling
+        // for 1–2 historical samples, or emit midpoint + current when a stall coalesced >2.
+        val histIndices: IntArray = if (ev.historySize > 2) {
+            intArrayOf(ev.historySize / 2)
+        } else {
+            IntArray(ev.historySize) { it }
+        }
+        for (h in histIndices) {
             for (i in 0 until count) {
                 ev.getHistoricalPointerCoords(i, h, coords[i])
             }

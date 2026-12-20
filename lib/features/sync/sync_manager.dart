@@ -1011,6 +1011,12 @@ class SyncManager extends ChangeNotifier {
       _addLog('Đã hủy tải lên "${notebook.title}" vì ghi chú đã bị xóa.');
       return;
     }
+    if (!isManualSync && _appState?.isUserWritingBusy == true) {
+      _retryAfterStylusTimer?.cancel();
+      _retryAfterStylusTimer =
+          Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+      return;
+    }
     await _appState?.updateNotebookSyncStatus(notebook.id, SyncStatus.syncing);
     try {
       // 1. Đồng bộ tăng dần các ảnh & trang PDF nền còn thiếu vào ChemNote_Backups/Assets/

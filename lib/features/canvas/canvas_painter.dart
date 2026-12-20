@@ -923,9 +923,6 @@ class CanvasPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
-    if (isPencil) {
-      segPaint.maskFilter = const MaskFilter.blur(BlurStyle.normal, 0.45);
-    }
 
     final List<_WidthPathRun> runs = isLive
         ? _buildWidthBatchedRuns(pts, stroke)

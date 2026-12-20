@@ -2293,6 +2293,93 @@ void main() {
       );
       expect(stale, [1]);
     });
+
+    test('v3.16.6 Tier 1: viewport sidecar avoids rewriting notebook JSON, scroll busy & radiusMajor calibration', () async {
+      final baseDir =
+          Directory.systemTemp.createTempSync('chemnote_tier1_sidecar_');
+      addTearDown(() {
+        if (baseDir.existsSync()) baseDir.deleteSync(recursive: true);
+      });
+
+      final storage = LocalStorageService(baseDirectory: baseDir);
+      final appState = AppState(storage: storage);
+      addTearDown(appState.dispose);
+      await appState.loadAll();
+
+      final nb = await appState.createNotebook(
+        title: 'Sidecar Perf Test',
+        initialPages: [
+          for (int i = 0; i < 4; i++)
+            NotePage(
+              id: 'sp_$i',
+              index: i,
+              updatedAt: DateTime.utc(2026, 12, 20),
+            ),
+        ],
+      );
+      await storage.flushNotebookWrites();
+
+      final nbFile = File(
+        '${baseDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${nb.id}.json',
+      );
+      expect(await nbFile.exists(), isTrue);
+      final beforeModified = await nbFile.lastModified();
+      final beforeBytes = await nbFile.readAsBytes();
+
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await storage.saveNotebookViewportOnly(
+        nb.copyWith(
+          lastPageIndex: 2,
+          lastScrollOffsetX: 15.5,
+          lastScrollOffsetY: 1420.0,
+          lastZoomScale: 1.25,
+        ),
+      );
+      await storage.flushSidecarWrites();
+
+      // Notebook JSON file MUST remain untouched; viewport lives in tiny sidecar!
+      expect(await nbFile.lastModified(), beforeModified);
+      expect(await nbFile.readAsBytes(), beforeBytes);
+      final sidecarFile = File(
+        '${baseDir.path}${Platform.pathSeparator}viewport_states.json',
+      );
+      expect(await sidecarFile.exists(), isTrue);
+
+      // Reload merges viewport state back cleanly
+      final reloaded = await LocalStorageService(baseDirectory: baseDir).loadNotebooks();
+      final restored = reloaded.singleWhere((n) => n.id == nb.id);
+      expect(restored.lastPageIndex, 2);
+      expect(restored.lastScrollOffsetX, closeTo(15.5, 1e-6));
+      expect(restored.lastScrollOffsetY, closeTo(1420.0, 1e-6));
+      expect(restored.lastZoomScale, closeTo(1.25, 1e-6));
+
+      // Transient SyncStatus.syncing must NOT rewrite monolithic notebook JSON
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      await appState.updateNotebookSyncStatus(nb.id, SyncStatus.syncing);
+      await storage.flushNotebookWrites();
+      expect(await nbFile.lastModified(), beforeModified);
+
+      // Scroll-busy tracking marks isUserWritingBusy without notifyListeners()
+      int notifyCount = 0;
+      appState.addListener(() => notifyCount++);
+      appState.setViewportScrollingActive(true);
+      expect(appState.isUserWritingBusy, isTrue);
+      expect(notifyCount, 0);
+      appState.setViewportScrollingActive(false);
+      expect(appState.isUserWritingBusy, isTrue);
+
+      // Flat thumb (55px) allowed; real resting palm (80px) rejected
+      const thumbDown = PointerDownEvent(
+        kind: PointerDeviceKind.touch,
+        radiusMajor: 55.0,
+      );
+      const palmDown = PointerDownEvent(
+        kind: PointerDeviceKind.touch,
+        radiusMajor: 80.0,
+      );
+      expect(PalmRejectionFilter.isLikelyPalmTouch(thumbDown), isFalse);
+      expect(PalmRejectionFilter.isLikelyPalmTouch(palmDown), isTrue);
+    });
   });
 }
 

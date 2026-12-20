@@ -176,20 +176,23 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.5 with APK
+      - name: Publish Release v3.16.6 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.5
-          name: "ChemNote Pro v3.16.5 (Lướt tay nhạy tức thì & tối ưu phản hồi nét bút 144Hz)"
+          tag_name: v3.16.6
+          name: "ChemNote Pro v3.16.6 (Tầng 1: Vuốt tay nhạy 100%, Sidecar lưu vị trí cuộn, Tối ưu 144Hz HarmonyOS & GPU Maleoon)"
           body: |
-            ### ChemNote Pro v3.16.5
-            - **Sửa lỗi lâu lâu không ăn cảm ứng khi dùng tay lướt:**
-              - Xóa trạng thái chặn luồng cảm ứng cũ (`suppressCurrentTouchStream`) ngay khi có `ACTION_DOWN` mới trong `MainActivity.kt` để không bao giờ nuốt thao tác vuốt tay.
-              - Ngừng gán cooldown chạm sau sự kiện hover (`ACTION_HOVER_MOVE`), đồng thời rút ngắn timeout tự hồi phục (cooldown `60ms` / hover `100ms` / stale `1.5s` native và `65ms` / `90ms` / `1.8s` Dart + tự gỡ kẹt `_isStylusDown` khi hover hoặc quá `1.2s`).
-            - **Giảm thêm độ trễ nét bút thi thoảng xuất hiện:**
-              - Gọi `AppState.notifyStylusActivity()` ngay khi bút hover để hoãn lưu JSON/Vault/Drive trước khi ngòi bút chạm màn hình (không gọi `notifyListeners`).
-              - Bàn giao nét từ Layer 2 sang Layer 1 trong cùng một frame (bỏ chờ microtask `await updatePage` trước khi tăng `_strokeVersionNotifier`, chỉ tắt `_activeStrokeNotifier` sau `_commitPage`).
-              - Tăng kích thước lô tách lớp Layer 1A/1B từ `24` lên `48` nét để giảm tần suất vẽ lại nền.
+            ### ChemNote Pro v3.16.6 (Tầng 1)
+            - **Sửa dứt điểm lỗi lâu lâu vuốt tay không ăn / bị khóa cảm ứng:**
+              - Không còn nuốt thao tác vuốt tay chỉ vì M-Pencil 3 hover lơ lửng (`MainActivity.kt` chỉ chặn khi bút đang chạm/cooldown ngắn); sửa lỗi `pointerId=0` khi kết thúc luồng bút tổng hợp bằng `dispatchSynthesizedStylusEnd` giữ nguyên `pointerId` & `TOOL_TYPE_STYLUS`.
+              - Thêm `MouseRegion.onExit` phía Dart để xóa trạng thái hover tức thì, không hủy/giật ngược cú vuốt đang chạy khi bút lướt hover ngang, nâng ngưỡng `radiusMajor` từ `45` lên `68` cho ngón cái đặt bẹt trên MatePad 11.5"S, và tự gỡ kẹt cả `_isStylusDown` lẫn `_isOverlayDragging`.
+            - **Loại bỏ khựng đồng thời khi cuộn & viết do ghi JSON nguyên khối:**
+              - Tách vị trí trang/cuộn/zoom ra file sidecar siêu nhỏ `viewport_states.json` (<1KB) — dừng lướt không bao giờ sao chép/ghi lại cả file JSON sổ tay!
+              - Chặn `InteractiveViewer.onInteractionEnd` lưu khi đang fling/chạm bút, mở rộng `isUserWritingBusy` cho thao tác cuộn tay/fling, sửa ghi lặp 2×–5× trong `_persistPendingNotebook`, không rút ngắn debounce `2800ms`, bỏ ghi JSON đĩa cho trạng thái tạm `SyncStatus.syncing`, cache thư mục Vault 30s & `.nomedia`, và hoãn Drive upload khi đang thao tác.
+            - **Tối ưu GPU Maleoon 910 (Impeller GLES), VRAM PDF & HarmonyOS Smart Refresh Rate:**
+              - Bổ sung `Surface.setFrameRate` (Android 11+/HarmonyOS) + áp lại trong `onWindowFocusChanged(true)` và giới hạn dồn mẫu `dispatchUnrolledStylusMove` khi rớt khung.
+              - Tắt `allowUpscaling` khi decode PDF (`targetWidth: 1600`), sửa LRU khớp giới hạn (`_pdfPreloadRadius = 3`, giữ `±4 <= 10`), hàng đợi tối đa `2` luồng decode PDF & tạm hoãn khi đang fling, gắn `didHaveMemoryPressure()`, và tách `_pdfMediaNotifierForPage` khỏi Layer 1A.
+              - Bỏ `BoxShadow` blur ngoài trang và `MaskFilter.blur` của bút chì để giảm tải render pass cho Maleoon 910.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

@@ -50,7 +50,7 @@ class PalmRejectionFilter {
   /// for ordinary fingertips.
   static bool isLikelyPalmTouch(PointerEvent event) {
     if (event.kind != PointerDeviceKind.touch) return false;
-    return event.radiusMajor > 45.0 && event.radiusMajor < 400.0;
+    return event.radiusMajor > 68.0 && event.radiusMajor < 400.0;
   }
 
   /// Returns true if the incoming pointer event should be accepted for drawing.

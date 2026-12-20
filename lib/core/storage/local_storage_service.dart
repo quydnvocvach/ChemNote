@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -48,6 +49,8 @@ class LocalStorageService {
   final Map<String, Future<void>> _sidecarWriteChains = {};
   final Map<String, Timer> _pendingVaultTimers = {};
   final Map<String, Notebook> _pendingVaultNotebooks = {};
+  static const String _viewportSidecarFileName = 'viewport_states.json';
+  Map<String, Map<String, dynamic>>? _viewportSidecarCache;
   int _notebookWriteSeq = 0;
   int _tmpWriteSeq = 0;
 
@@ -1080,17 +1083,145 @@ class LocalStorageService {
       await _rescueSqliteAndLegacyBackupsToJsonIfNeeded();
     }
     final jsonNotebooks = await _loadNotebooksFromJsonFiles();
-    if (jsonNotebooks.isNotEmpty) return jsonNotebooks;
+    if (jsonNotebooks.isNotEmpty) {
+      return await _mergeViewportSidecar(jsonNotebooks);
+    }
     try {
       final root = await getRootDirectory();
       final backupDir = Directory(
         '${root.path}${Platform.pathSeparator}notebooks_legacy_backup',
       );
       if (await backupDir.exists()) {
-        return await _loadNotebooksFromDirectory(backupDir);
+        final backupNotebooks = await _loadNotebooksFromDirectory(backupDir);
+        return await _mergeViewportSidecar(backupNotebooks);
       }
     } catch (_) {}
     return <Notebook>[];
+  }
+
+  Future<Map<String, Map<String, dynamic>>> _loadViewportSidecar() async {
+    if (_viewportSidecarCache != null) return _viewportSidecarCache!;
+    final loaded = <String, Map<String, dynamic>>{};
+    try {
+      final root = await getRootDirectory();
+      final file =
+          File('${root.path}${Platform.pathSeparator}$_viewportSidecarFileName');
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        if (raw.trim().isNotEmpty) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            decoded.forEach((k, v) {
+              if (k is String && v is Map) {
+                loaded[k] = Map<String, dynamic>.from(v);
+              }
+            });
+          }
+        }
+      }
+    } catch (_) {}
+    _viewportSidecarCache = loaded;
+    return loaded;
+  }
+
+  Future<void> _writeViewportSidecarEntry(Notebook nb) {
+    return _enqueueSidecarWrite('viewport_states', () async {
+      try {
+        final cache = await _loadViewportSidecar();
+        cache[nb.id] = <String, dynamic>{
+          'lastPageIndex': nb.lastPageIndex,
+          'lastScrollOffsetX': nb.lastScrollOffsetX,
+          'lastScrollOffsetY': nb.lastScrollOffsetY,
+          'lastZoomScale': nb.lastZoomScale,
+          'bookTotalPages': nb.bookTotalPages,
+          'lastOpenedAt': nb.lastOpenedAt?.toIso8601String(),
+          'savedAtMs': DateTime.now().millisecondsSinceEpoch,
+        };
+        final root = await getRootDirectory();
+        final file = File(
+          '${root.path}${Platform.pathSeparator}$_viewportSidecarFileName',
+        );
+        await _atomicWriteString(file, jsonEncode(cache), flush: false);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _removeViewportSidecarEntry(String notebookId) {
+    return _enqueueSidecarWrite('viewport_states', () async {
+      try {
+        final cache = await _loadViewportSidecar();
+        if (cache.remove(notebookId) == null) return;
+        final root = await getRootDirectory();
+        final file = File(
+          '${root.path}${Platform.pathSeparator}$_viewportSidecarFileName',
+        );
+        await _atomicWriteString(file, jsonEncode(cache), flush: false);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _syncViewportSidecarIfTracked(Notebook nb) async {
+    final cache = _viewportSidecarCache;
+    if (cache != null && cache.containsKey(nb.id)) {
+      await _writeViewportSidecarEntry(nb);
+    }
+  }
+
+  Future<List<Notebook>> _mergeViewportSidecar(List<Notebook> notebooks) async {
+    if (notebooks.isEmpty) return notebooks;
+    final cache = await _loadViewportSidecar();
+    if (cache.isEmpty) return notebooks;
+    var changed = false;
+    final merged = notebooks.map((nb) {
+      final entry = cache[nb.id];
+      if (entry == null) return nb;
+      changed = true;
+      final int? rawBookTotal = (entry['bookTotalPages'] is num)
+          ? (entry['bookTotalPages'] as num).toInt()
+          : null;
+      final int? resolvedBookTotal = (rawBookTotal != null && rawBookTotal > 0)
+          ? rawBookTotal
+          : nb.bookTotalPages;
+      final int maxPages = math.max(nb.pages.length, resolvedBookTotal ?? 0);
+      final int rawPageIdx = (entry['lastPageIndex'] is num)
+          ? (entry['lastPageIndex'] as num).toInt()
+          : nb.lastPageIndex;
+      final int clampedPageIdx =
+          maxPages <= 0 ? 0 : rawPageIdx.clamp(0, maxPages - 1).toInt();
+      final double? scrollX = (entry['lastScrollOffsetX'] is num)
+          ? (entry['lastScrollOffsetX'] as num).toDouble()
+          : nb.lastScrollOffsetX;
+      final double? scrollY = (entry['lastScrollOffsetY'] is num)
+          ? (entry['lastScrollOffsetY'] as num).toDouble()
+          : nb.lastScrollOffsetY;
+      final double? zoom = (entry['lastZoomScale'] is num)
+          ? (entry['lastZoomScale'] as num).toDouble()
+          : nb.lastZoomScale;
+      final String? openedStr = entry['lastOpenedAt'] as String?;
+      final DateTime? parsedOpened =
+          openedStr != null ? DateTime.tryParse(openedStr) : null;
+      final DateTime? resolvedOpened = (parsedOpened != null &&
+              (nb.lastOpenedAt == null ||
+                  parsedOpened.isAfter(nb.lastOpenedAt!)))
+          ? parsedOpened
+          : nb.lastOpenedAt;
+      return nb.copyWith(
+        lastPageIndex: clampedPageIdx,
+        lastScrollOffsetX: scrollX,
+        lastScrollOffsetY: scrollY,
+        lastZoomScale: zoom,
+        bookTotalPages: resolvedBookTotal,
+        lastOpenedAt: resolvedOpened,
+      );
+    }).toList();
+    if (changed) {
+      merged.sort((a, b) {
+        final cmp = b.effectiveOpenedAt.compareTo(a.effectiveOpenedAt);
+        if (cmp != 0) return cmp;
+        return b.updatedAt.compareTo(a.updatedAt);
+      });
+    }
+    return merged;
   }
 
   Future<List<Notebook>> _loadNotebooksFromJsonFiles() async {
@@ -1191,6 +1322,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(notebook);
+          await _syncViewportSidecarIfTracked(notebook);
         }
         _scheduleVaultNotebookMirror(notebook);
       } catch (_) {
@@ -1217,6 +1349,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(updatedNotebook);
+          await _syncViewportSidecarIfTracked(updatedNotebook);
         }
         _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
@@ -1247,6 +1380,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(updatedNotebook);
+          await _syncViewportSidecarIfTracked(updatedNotebook);
         }
         _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
@@ -1277,6 +1411,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(updatedNotebook);
+          await _syncViewportSidecarIfTracked(updatedNotebook);
         }
         _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
@@ -1303,6 +1438,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(updatedNotebook);
+          await _syncViewportSidecarIfTracked(updatedNotebook);
         }
         _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
@@ -1326,7 +1462,7 @@ class LocalStorageService {
             );
           }
         }
-        await _writeNotebookJsonFile(updatedNotebook);
+        await _writeViewportSidecarEntry(updatedNotebook);
       } catch (_) {
         // Bỏ qua an toàn nếu thư mục tạm đã bị xóa sớm trong bài kiểm thử.
       }
@@ -1351,6 +1487,7 @@ class LocalStorageService {
         }
         if (!savedToSqlite) {
           await _writeNotebookJsonFile(updatedNotebook);
+          await _syncViewportSidecarIfTracked(updatedNotebook);
         }
         _scheduleVaultNotebookMirror(updatedNotebook);
       } catch (_) {
@@ -1389,6 +1526,7 @@ class LocalStorageService {
         if (await file.exists()) {
           await file.delete();
         }
+        await _removeViewportSidecarEntry(notebookId);
         // Xóa cả bản sao lưu cũ trong notebooks_legacy_backup/ để sổ đã xóa vĩnh viễn không tự hồi sinh.
         final root = await getRootDirectory();
         final backupFile = File(

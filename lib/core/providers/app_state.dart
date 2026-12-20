@@ -1659,6 +1659,10 @@ class AppState extends ChangeNotifier {
       await _storage.saveNotebook(toPersist);
       return;
     }
+    if (!_storage.isUsingSqlite) {
+      await _storage.saveNotebook(toPersist);
+      return;
+    }
     if (deletedPageIds.isNotEmpty && dirtyPageIds.isEmpty) {
       await _storage.deleteNotebookPages(toPersist, deletedPageIds);
       if (viewportDirty) {
@@ -1917,10 +1921,15 @@ class AppState extends ChangeNotifier {
     }
     _pendingViewportDirtyIds.add(notebookId);
     final bool hasEditSync = _pendingSaveTriggerSync.contains(notebookId);
+    if (hasEditSync) {
+      // Do NOT shorten an active 2800ms edit debounce timer to 900ms on scroll stop!
+      // _pendingSaveNotebooks[notebookId] already carries the latest viewport fields.
+      return;
+    }
     _scheduleDebouncedNotebookSave(
       updated,
       delay: const Duration(milliseconds: 900),
-      triggerSync: hasEditSync,
+      triggerSync: false,
     );
   }
 
@@ -2288,7 +2297,12 @@ class AppState extends ChangeNotifier {
     if (_pendingSaveNotebooks.containsKey(notebookId)) {
       _pendingSaveNotebooks[notebookId] = updated;
     }
-    await _storage.saveNotebookMetadataOnly(updated);
+    final bool skipDiskWrite = status == SyncStatus.syncing &&
+        driveFileId == null &&
+        drivePdfFileId == null;
+    if (!skipDiskWrite) {
+      await _storage.saveNotebookMetadataOnly(updated);
+    }
     _bumpLibraryRevision();
     notifyListeners();
   }
@@ -2357,16 +2371,33 @@ class AppState extends ChangeNotifier {
 
   bool _isStylusDrawingActive = false;
   int _lastStylusActivityMs = 0;
+  bool _isViewportScrollingActive = false;
+  int _lastViewportScrollMs = 0;
   bool get isStylusDrawingActive => _isStylusDrawingActive;
-  bool get isUserWritingBusy =>
-      _isStylusDrawingActive ||
-      (_lastStylusActivityMs > 0 &&
-          (DateTime.now().millisecondsSinceEpoch - _lastStylusActivityMs) <
-              3500);
+  bool get isUserWritingBusy {
+    if (_isStylusDrawingActive || _isViewportScrollingActive) return true;
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    if (_lastStylusActivityMs > 0 && (nowMs - _lastStylusActivityMs) < 3500) {
+      return true;
+    }
+    if (_lastViewportScrollMs > 0 && (nowMs - _lastViewportScrollMs) < 1200) {
+      return true;
+    }
+    return false;
+  }
 
   void setStylusDrawingActive(bool active) {
     _isStylusDrawingActive = active;
     _lastStylusActivityMs = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  void setViewportScrollingActive(bool active) {
+    _isViewportScrollingActive = active;
+    _lastViewportScrollMs = DateTime.now().millisecondsSinceEpoch;
+  }
+
+  void notifyViewportScrollActivity() {
+    _lastViewportScrollMs = DateTime.now().millisecondsSinceEpoch;
   }
 
   /// Refreshes the writing-busy cooldown (e.g. on M-Pencil 3 hover) without

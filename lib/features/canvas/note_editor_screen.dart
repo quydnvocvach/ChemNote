@@ -108,6 +108,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   final Map<String, ValueNotifier<({String pageId, List<Stroke> strokes})?>>
       _pageErasingNotifiers = {};
   final Map<String, ValueNotifier<int>> _pageMediaNotifiers = {};
+  final Map<String, ValueNotifier<int>> _pagePdfMediaNotifiers = {};
   final Map<String, ValueNotifier<int>> _pageStrokeVersionNotifiers = {};
   final Map<String, ValueNotifier<int>> _pageLiveLayerTicks = {};
   String? _lastTickedLivePageId;
@@ -125,6 +126,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   ValueNotifier<int> _mediaNotifierForPage(String pageId) {
     return _pageMediaNotifiers.putIfAbsent(
+      pageId,
+      () => ValueNotifier<int>(0),
+    );
+  }
+
+  ValueNotifier<int> _pdfMediaNotifierForPage(String pageId) {
+    return _pagePdfMediaNotifiers.putIfAbsent(
       pageId,
       () => ValueNotifier<int>(0),
     );
@@ -308,6 +316,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   bool? _lastNativePalmShieldStylusPan;
   int _lastStylusTouchSeenMs = 0;
   int _lastHoverBusyPingMs = 0;
+  int _lastScrollBusyPingMs = 0;
   static const int _viewportStylusHoverTimeoutMs = 90;
   static const int _viewportStylusCooldownMs = 65;
 
@@ -651,12 +660,23 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     }
 
     if (_isStylusDown &&
-        _activeStrokeNotifier.value == null &&
         _lastStylusTouchSeenMs > 0 &&
-        (nowMs - _lastStylusTouchSeenMs) >= 1200) {
+        (nowMs - _lastStylusTouchSeenMs) >= 1500) {
+      _cancelActiveGesture();
       _isStylusDown = false;
       _isDrawingPointerDown = false;
       _syncStylusDrawingState();
+      gateDirty = true;
+    }
+
+    if (_isOverlayDragging &&
+        _overlayTouchPointers.isEmpty &&
+        _imageDragNotifier.value == null &&
+        _cropDraftNotifier.value == null &&
+        _stickyDragNotifier.value == null) {
+      _isOverlayDragging = false;
+      _lockedMatrixDuringOverlayDrag = null;
+      _lockedWhiteboardMatrixDuringOverlayDrag = null;
       gateDirty = true;
     }
 
@@ -822,9 +842,15 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   }
 
   void _engageStylusViewportLock({bool fromHover = false}) {
-    _stopScrollFling();
-    _resetPanTracking();
-    if (!fromHover || _activeTouchPointers.isNotEmpty) {
+    if (fromHover &&
+        (_activeTouchPointers.isNotEmpty ||
+            (_scrollFlingTicker?.isActive ?? false))) {
+      // Never kill or rollback an active finger scroll/fling due to stray hover!
+      return;
+    }
+    if (!fromHover) {
+      _stopScrollFling();
+      _resetPanTracking();
       _rollbackRecentPalmShiftIfNeeded(
         forceFromCancel: _activeTouchPointers.isNotEmpty,
       );
@@ -1230,6 +1256,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       n.dispose();
     }
     _pageMediaNotifiers.clear();
+    for (final n in _pagePdfMediaNotifiers.values) {
+      n.dispose();
+    }
+    _pagePdfMediaNotifiers.clear();
+    _pendingPdfDecodeQueue.clear();
     for (final n in _pageStrokeVersionNotifiers.values) {
       n.dispose();
     }
@@ -2089,7 +2120,56 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   // ===========================================================================
 
   static const int _maxCachedPdfPages = 10;
-  static const int _pdfPreloadRadius = 5;
+  static const int _pdfPreloadRadius = 3;
+  static const int _maxConcurrentPdfDecodes = 2;
+  int _activePdfDecodes = 0;
+  final List<String> _pendingPdfDecodeQueue = <String>[];
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    final notebook = _getNotebook(context, listen: false);
+    final keepPdfPaths = <String>{};
+    final keepElemPaths = <String>{};
+    if (notebook != null && notebook.pages.isNotEmpty) {
+      final int center = _currentPageIndex.clamp(0, notebook.pages.length - 1);
+      final int start = math.max(0, center - 1);
+      final int end = math.min(notebook.pages.length - 1, center + 1);
+      for (int i = start; i <= end; i++) {
+        final p = notebook.pages[i];
+        if (p.pdfBackgroundPath != null && p.pdfBackgroundPath!.isNotEmpty) {
+          keepPdfPaths.add(p.pdfBackgroundPath!);
+        }
+        for (final img in p.imageElements) {
+          if (img.filePath.isNotEmpty) keepElemPaths.add(img.filePath);
+        }
+      }
+    }
+    final evicted = <ui.Image>[];
+    for (final k in _pdfImageCache.keys.toList()) {
+      if (!keepPdfPaths.contains(k)) {
+        final img = _pdfImageCache.remove(k);
+        if (img != null) evicted.add(img);
+      }
+    }
+    for (final k in _elementImageCache.keys.toList()) {
+      if (!keepElemPaths.contains(k)) {
+        final img = _elementImageCache.remove(k);
+        if (img != null) evicted.add(img);
+      }
+    }
+    _pendingPdfDecodeQueue.removeWhere((p) => !keepPdfPaths.contains(p));
+    if (evicted.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          for (final img in evicted) {
+            img.dispose();
+          }
+        });
+      });
+    }
+  }
 
   void _touchPdfCache(String path) {
     final existing = _pdfImageCache.remove(path);
@@ -2100,9 +2180,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   Set<String> _nearbyPdfKeepPaths(Notebook notebook) {
     final int center = _currentPageIndex.clamp(0, notebook.pages.length - 1);
-    final int keepStart = math.max(0, center - (_pdfPreloadRadius + 2));
+    final int keepStart = math.max(0, center - (_pdfPreloadRadius + 1));
     final int keepEnd =
-        math.min(notebook.pages.length - 1, center + (_pdfPreloadRadius + 2));
+        math.min(notebook.pages.length - 1, center + (_pdfPreloadRadius + 1));
     final keepPaths = <String>{};
     for (int i = keepStart; i <= keepEnd; i++) {
       final p = notebook.pages[i].pdfBackgroundPath;
@@ -2113,6 +2193,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _prefetchNearbyPdfPages(Notebook notebook) {
     if (notebook.pages.isEmpty) return;
+    if (_scrollFlingTicker?.isActive ?? false) return;
     final int center = _currentPageIndex.clamp(0, notebook.pages.length - 1);
     final int start = math.max(0, center - _pdfPreloadRadius);
     final int end = math.min(notebook.pages.length - 1, center + _pdfPreloadRadius);
@@ -2158,8 +2239,29 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       return;
     }
     if (_loadingPdfPaths.contains(path)) return;
+    if (_activePdfDecodes >= _maxConcurrentPdfDecodes) {
+      if (!_pendingPdfDecodeQueue.contains(path)) {
+        _pendingPdfDecodeQueue.add(path);
+      }
+      return;
+    }
+    _pendingPdfDecodeQueue.remove(path);
     _loadingPdfPaths.add(path);
+    _activePdfDecodes++;
     _loadPdfImage(path);
+  }
+
+  void _drainPdfDecodeQueue() {
+    while (_activePdfDecodes < _maxConcurrentPdfDecodes &&
+        _pendingPdfDecodeQueue.isNotEmpty) {
+      final next = _pendingPdfDecodeQueue.removeAt(0);
+      if (_pdfImageCache.containsKey(next) || _loadingPdfPaths.contains(next)) {
+        continue;
+      }
+      _loadingPdfPaths.add(next);
+      _activePdfDecodes++;
+      _loadPdfImage(next);
+    }
   }
 
   static const int _maxCachedElementImages = 36;
@@ -2189,7 +2291,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       final file = File(path);
       if (!await file.exists()) return;
       final bytes = await file.readAsBytes();
-      final codec = await ui.instantiateImageCodec(bytes, targetWidth: 2048);
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: 1600,
+        allowUpscaling: false,
+      );
       final ui.Image decodedImage;
       try {
         final frame = await codec.getNextFrame();
@@ -2233,7 +2339,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       if (notebook != null) {
         for (final p in notebook.pages) {
           if (p.pdfBackgroundPath == path) {
-            final n = _mediaNotifierForPage(p.id);
+            final n = _pdfMediaNotifierForPage(p.id);
             n.value = n.value + 1;
           }
         }
@@ -2249,6 +2355,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
       // Ignore missing/corrupt PDF page image
     } finally {
       _loadingPdfPaths.remove(path);
+      if (_activePdfDecodes > 0) _activePdfDecodes--;
+      if (mounted) {
+        _drainPdfDecodeQueue();
+      }
     }
   }
 
@@ -2332,7 +2442,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         event.kind == PointerDeviceKind.invertedStylus) {
       _palmFilter.notifyStylusActivity();
       _activeDrawingPageIdNotifier.value = page.id;
-      if (_isStylusDown && _activeStrokeNotifier.value == null) {
+      final int nowMs = DateTime.now().millisecondsSinceEpoch;
+      if (_isStylusDown &&
+          (_activeStrokeNotifier.value == null ||
+              (_lastStylusTouchSeenMs > 0 &&
+                  (nowMs - _lastStylusTouchSeenMs) >= 300))) {
+        _cancelActiveGesture();
         _isStylusDown = false;
         _isDrawingPointerDown = false;
         _syncStylusDrawingState();
@@ -2348,10 +2463,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   ) {
     _syncCurrentPageIndex(pageIndex);
     page = _latestPage(page);
-    _activeDrawingPageIdNotifier.value = page.id;
 
     final bool isStylusEvent = event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus;
+    if (isStylusEvent || !_appStateRef.palmRejectionEnabled) {
+      _activeDrawingPageIdNotifier.value = page.id;
+    }
     bool gateChanged = false;
     if (isStylusEvent) {
       _lastStylusTouchSeenMs = DateTime.now().millisecondsSinceEpoch;
@@ -5221,10 +5338,19 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   }
 
   void _stopScrollFling() {
+    final bool wasActive = _scrollFlingTicker?.isActive ?? false;
     _scrollFlingTicker?.stop();
     _flingVx = 0.0;
     _flingVy = 0.0;
     _lastFlingElapsed = Duration.zero;
+    _appStateRef.setViewportScrollingActive(false);
+    if (wasActive && mounted) {
+      final nb = _getNotebook(context, listen: false);
+      if (nb != null) {
+        _prefetchNearbyPdfPages(nb);
+      }
+      _drainPdfDecodeQueue();
+    }
   }
 
   void _resetPanTracking() {
@@ -5290,6 +5416,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
 
   void _startScrollFling(double vx, double vy) {
     _stopScrollFling();
+    _appStateRef.setViewportScrollingActive(true);
     _flingVx = vx;
     _flingVy = vy;
     _lastFlingElapsed = Duration.zero;
@@ -7493,7 +7620,23 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         !notebook.isWhiteboard &&
                         useVerticalScroll;
 
-                return Listener(
+                return MouseRegion(
+                  opaque: false,
+                  onExit: (e) {
+                    if (e.kind == PointerDeviceKind.stylus ||
+                        e.kind == PointerDeviceKind.invertedStylus) {
+                      _stylusHoverTimer?.cancel();
+                      if (_isStylusHovering) {
+                        _isStylusHovering = false;
+                        if (!_isStylusDown && !_isStylusInCooldown) {
+                          _lockedMatrixDuringStylus = null;
+                          _lockedWhiteboardMatrixDuringStylus = null;
+                        }
+                        _bumpViewportGate();
+                      }
+                    }
+                  },
+                  child: Listener(
                   behavior: HitTestBehavior.translucent,
                   onPointerHover: (e) {
                     if ((e.kind == PointerDeviceKind.stylus ||
@@ -7714,6 +7857,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         return;
                       }
 
+                      final int scrollNowMs =
+                          DateTime.now().millisecondsSinceEpoch;
+                      if ((scrollNowMs - _lastScrollBusyPingMs) >= 250) {
+                        _lastScrollBusyPingMs = scrollNowMs;
+                        _appStateRef.notifyViewportScrollActivity();
+                      }
                       _applySmartScrollDelta(
                         notebook,
                         appState,
@@ -8118,7 +8267,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                             },
                             onInteractionEnd: (_) {
                               _finishPullToAddIfReady(notebook);
-                              _scheduleSaveViewportState();
+                              if (!_isStylusDown &&
+                                  !_isStylusInCooldown &&
+                                  !(_scrollFlingTicker?.isActive ?? false)) {
+                                _scheduleSaveViewportState();
+                              }
                             },
                             child: cachedPages!,
                           );
@@ -9586,7 +9739,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                         ),
                     ],
                   ),
-                );
+                ),
+              );
               },
             ),
             ),
@@ -9965,6 +10119,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final int effectiveRepaintVersion =
         _repaintVersion + (_pageRepaintVersions[page.id] ?? 0);
     final mediaListenable = _mediaNotifierForPage(page.id);
+    final pdfMediaListenable = _pdfMediaNotifierForPage(page.id);
 
     return Container(
       width: pageSize.width,
@@ -9973,26 +10128,19 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           ? null
           : BoxDecoration(
               border: Border.all(
-                color: Colors.black.withAlpha(24),
-                width: 0.5,
+                color: Colors.black.withAlpha(38),
+                width: 1.0,
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withAlpha(42),
-                  blurRadius: 4,
-                  offset: const Offset(0, 2),
-                ),
-              ],
             ),
       child: ClipRect(
         child: Stack(
           children: [
             // Layer 0 (Static Cached RepaintBoundary): Paper template & immutable PDF slide background.
-            // Isolated from strokes/annotations and scoped to this page's media notifier!
+            // Isolated from strokes/annotations and scoped to this page's PDF media notifier!
             Positioned.fill(
               child: IgnorePointer(
                 child: ValueListenableBuilder<int>(
-                  valueListenable: mediaListenable,
+                  valueListenable: pdfMediaListenable,
                   builder: (_, __, ___) {
                     final ui.Image? pdfBgImg = page.pdfBackgroundPath != null
                         ? _pdfImageCache[page.pdfBackgroundPath!]

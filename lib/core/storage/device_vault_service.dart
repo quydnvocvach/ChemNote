@@ -70,7 +70,17 @@ class DeviceVaultService {
 
   final Map<String, Future<void>> _writeChains = {};
   final Map<String, DateTime> _lastMirroredUpdatedAt = {};
+  final Set<String> _ensuredNoMediaDirs = <String>{};
+  Directory? _cachedVaultDir;
+  int _cachedVaultDirCheckedAtMs = 0;
+  static const int _vaultDirCacheTtlMs = 30000;
   int _tmpSeq = 0;
+
+  void clearVaultDirectoryCache() {
+    _cachedVaultDir = null;
+    _cachedVaultDirCheckedAtMs = 0;
+    _ensuredNoMediaDirs.clear();
+  }
 
   DeviceVaultService({
     Directory? overrideVaultDir,
@@ -112,6 +122,7 @@ class DeviceVaultService {
   }
 
   Future<void> _ensureNoMediaFile(Directory dir) async {
+    if (_ensuredNoMediaDirs.contains(dir.path)) return;
     try {
       if (!await dir.exists()) {
         await dir.create(recursive: true);
@@ -120,6 +131,7 @@ class DeviceVaultService {
       if (!await noMedia.exists()) {
         await noMedia.writeAsString('', flush: true);
       }
+      _ensuredNoMediaDirs.add(dir.path);
     } catch (_) {
       // Bỏ qua an toàn nếu hệ thống tệp chỉ đọc hoặc đang bị khóa tạm thời.
     }
@@ -138,20 +150,35 @@ class DeviceVaultService {
       }
     }
     if (kIsWeb || !Platform.isAndroid) return null;
+    final int nowMs = DateTime.now().millisecondsSinceEpoch;
+    final cached = _cachedVaultDir;
+    if (cached != null && (nowMs - _cachedVaultDirCheckedAtMs) < _vaultDirCacheTtlMs) {
+      return cached;
+    }
     try {
       final granted = _permissionChecker != null
           ? await _permissionChecker()
           : await HardwareService.instance.hasPersistentVaultPermission();
-      if (!granted) return null;
+      if (!granted) {
+        _cachedVaultDir = null;
+        _cachedVaultDirCheckedAtMs = nowMs;
+        return null;
+      }
       final rawPath = _vaultPathResolver != null
           ? await _vaultPathResolver()
           : await HardwareService.instance.getPersistentVaultRootPath();
-      if (rawPath == null || rawPath.trim().isEmpty) return null;
+      if (rawPath == null || rawPath.trim().isEmpty) {
+        _cachedVaultDir = null;
+        _cachedVaultDirCheckedAtMs = nowMs;
+        return null;
+      }
       final dir = Directory(rawPath.trim());
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
       await _ensureNoMediaFile(dir);
+      _cachedVaultDir = dir;
+      _cachedVaultDirCheckedAtMs = nowMs;
       return dir;
     } catch (_) {
       return null;
