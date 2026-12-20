@@ -2369,6 +2369,13 @@ class AppState extends ChangeNotifier {
     _lastStylusActivityMs = DateTime.now().millisecondsSinceEpoch;
   }
 
+  /// Refreshes the writing-busy cooldown (e.g. on M-Pencil 3 hover) without
+  /// triggering widget rebuilds so background JSON/Vault/Drive work yields
+  /// before the nib touches the screen.
+  void notifyStylusActivity() {
+    _lastStylusActivityMs = DateTime.now().millisecondsSinceEpoch;
+  }
+
   Future<void> updatePage(
     String notebookId,
     NotePage page, {

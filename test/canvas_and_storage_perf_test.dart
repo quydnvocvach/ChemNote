@@ -2266,6 +2266,33 @@ void main() {
       expect(pdfBytes.length, greaterThan(500));
       expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
     });
+
+    test('v3.16.5 notifyStylusActivity preempts busy state without rebuilding & StalePointerReconciler honors 1800ms', () {
+      final baseDir =
+          Directory.systemTemp.createTempSync('chemnote_hover_busy_');
+      addTearDown(() {
+        if (baseDir.existsSync()) baseDir.deleteSync(recursive: true);
+      });
+      final appState = AppState(
+        storage: LocalStorageService(baseDirectory: baseDir),
+      );
+      addTearDown(appState.dispose);
+
+      int notifyCount = 0;
+      appState.addListener(() => notifyCount++);
+
+      expect(appState.isUserWritingBusy, isFalse);
+      appState.notifyStylusActivity();
+      expect(appState.isUserWritingBusy, isTrue);
+      expect(notifyCount, 0);
+
+      final stale = StalePointerReconciler.findStalePointers(
+        {1: 1000, 2: 2000, 3: 2900},
+        3200,
+        maxIdleMs: 1800,
+      );
+      expect(stale, [1]);
+    });
   });
 }
 

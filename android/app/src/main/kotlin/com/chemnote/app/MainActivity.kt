@@ -61,9 +61,9 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val HARDWARE_CHANNEL = "com.chemnote.app/hardware"
         private const val STYLUS_BUTTON_DEBOUNCE_MS = 450L
-        private const val STYLUS_PALM_COOLDOWN_MS = 110L
-        private const val STYLUS_HOVER_TIMEOUT_MS = 180L
-        private const val STYLUS_DOWN_STALE_MS = 4000L
+        private const val STYLUS_PALM_COOLDOWN_MS = 60L
+        private const val STYLUS_HOVER_TIMEOUT_MS = 100L
+        private const val STYLUS_DOWN_STALE_MS = 1500L
         private const val TOOL_TYPE_PALM_VALUE = 5
         private const val REQ_RECORD_AUDIO = 4012
         private const val REQ_READ_IMAGES = 4013
@@ -1079,7 +1079,6 @@ class MainActivity : FlutterActivity() {
                     isNativeStylusDown = false
                     isNativeStylusHovering = true
                     lastNativeStylusHoverMs = now
-                    lastNativeStylusActiveMs = now
                 }
                 MotionEvent.ACTION_HOVER_EXIT -> {
                     // Exiting hover must not arm a fresh touch blackout cooldown.
@@ -1098,6 +1097,26 @@ class MainActivity : FlutterActivity() {
         checkStylusMotionButton(ev)
         val now = SystemClock.uptimeMillis()
         val action = ev.actionMasked
+
+        // A fresh hardware ACTION_DOWN always starts a brand-new input stream;
+        // never let a stale suppressed palm stream swallow a new finger scroll.
+        if (action == MotionEvent.ACTION_DOWN && suppressCurrentTouchStream) {
+            if (nativeSynthesizedStylusActive) {
+                val cancelEv = MotionEvent.obtain(
+                    nativeSynthesizedStylusDownTime,
+                    ev.eventTime,
+                    MotionEvent.ACTION_CANCEL,
+                    lastSynthesizedStylusX,
+                    lastSynthesizedStylusY,
+                    0,
+                )
+                dispatchSynthesizedMotionEvent(cancelEv)
+                nativeSynthesizedStylusActive = false
+                nativeSynthesizedStylusPointerId = -1
+                isNativeStylusDown = false
+            }
+            suppressCurrentTouchStream = false
+        }
 
         // If an earlier resting-palm ACTION_DOWN was swallowed cleanly, do NOT let DecorView
         // ignore a subsequent M-Pencil 3 stylus stream (mFirstTouchTarget == null): synthesize a

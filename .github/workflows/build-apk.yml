@@ -176,20 +176,20 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.4 with APK
+      - name: Publish Release v3.16.5 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.4
-          name: "ChemNote Pro v3.16.4 (Bút viết mượt 144Hz, Xuất PDF căn chuẩn trang & Sửa bóng ảnh đã cắt)"
+          tag_name: v3.16.5
+          name: "ChemNote Pro v3.16.5 (Lướt tay nhạy tức thì & tối ưu phản hồi nét bút 144Hz)"
           body: |
-            ### ChemNote Pro v3.16.4
-            - **Loại bỏ hiện tượng delay hiển thị nét bút (1–2s) khi đang viết:**
-              - Thay bộ nhớ đệm nét trực tiếp `paintLiveInkStroke` sang `Path` tăng dần thuần Dart (loại bỏ lồng `ui.Picture` và `dispose()` đồng bộ giữa lúc GPU đang vẽ ở chế độ Impeller).
-              - Đưa tác vụ dựng PDF nền (`buildNotebookPdfBytes`) ra Isolate phụ khi đồng bộ tự động và gia hạn thời gian chờ viết tay lên 3.5 giây (`isUserWritingBusy`) để tránh khựng UI thread giữa các chữ.
-            - **Sửa lỗi lệch/dịch nét bút trên trang PDF khi xuất PDF & xem trên Google Drive:**
-              - Căn giữa chính xác ảnh nền PDF không phải chuẩn A4 (`computeCenteredPdfBgRect`) tương khớp 1:1 với màn hình soạn thảo, hết hẳn hiện tượng đẩy chữ viết tay lệch lên trên.
-            - **Sửa lỗi hiện bóng ảnh gốc chưa cắt khi mở lại app trên các trang từng chèn ảnh:**
-              - Gỡ fallback `Image.file` ở lớp nền ảnh chưa chọn (đã có `CanvasPainter` vẽ đúng vùng cắt) và phản ứng tức thì theo bộ giải mã `_elementImageCache` ở chế độ chọn/cắt.
+            ### ChemNote Pro v3.16.5
+            - **Sửa lỗi lâu lâu không ăn cảm ứng khi dùng tay lướt:**
+              - Xóa trạng thái chặn luồng cảm ứng cũ (`suppressCurrentTouchStream`) ngay khi có `ACTION_DOWN` mới trong `MainActivity.kt` để không bao giờ nuốt thao tác vuốt tay.
+              - Ngừng gán cooldown chạm sau sự kiện hover (`ACTION_HOVER_MOVE`), đồng thời rút ngắn timeout tự hồi phục (cooldown `60ms` / hover `100ms` / stale `1.5s` native và `65ms` / `90ms` / `1.8s` Dart + tự gỡ kẹt `_isStylusDown` khi hover hoặc quá `1.2s`).
+            - **Giảm thêm độ trễ nét bút thi thoảng xuất hiện:**
+              - Gọi `AppState.notifyStylusActivity()` ngay khi bút hover để hoãn lưu JSON/Vault/Drive trước khi ngòi bút chạm màn hình (không gọi `notifyListeners`).
+              - Bàn giao nét từ Layer 2 sang Layer 1 trong cùng một frame (bỏ chờ microtask `await updatePage` trước khi tăng `_strokeVersionNotifier`, chỉ tắt `_activeStrokeNotifier` sau `_commitPage`).
+              - Tăng kích thước lô tách lớp Layer 1A/1B từ `24` lên `48` nét để giảm tần suất vẽ lại nền.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

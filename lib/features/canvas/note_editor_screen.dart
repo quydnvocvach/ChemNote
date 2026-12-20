@@ -306,8 +306,10 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   bool _gestureUsedMultiTouch = false;
   bool? _lastNativePalmShieldEnabled;
   bool? _lastNativePalmShieldStylusPan;
-  static const int _viewportStylusHoverTimeoutMs = 150;
-  static const int _viewportStylusCooldownMs = 120;
+  int _lastStylusTouchSeenMs = 0;
+  int _lastHoverBusyPingMs = 0;
+  static const int _viewportStylusHoverTimeoutMs = 90;
+  static const int _viewportStylusCooldownMs = 65;
 
   // Huawei Notes-style floating bottom-center Zoom-Lock Pill state
   bool _isZoomLocked = false;
@@ -603,6 +605,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final staleTouch = StalePointerReconciler.findStalePointers(
       _touchPointerLastSeenMs,
       nowMs,
+      maxIdleMs: 1800,
       excludePointer: incomingPointer,
     );
     if (staleTouch.isNotEmpty) {
@@ -631,6 +634,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final staleOverlay = StalePointerReconciler.findStalePointers(
       _overlayPointerLastSeenMs,
       nowMs,
+      maxIdleMs: 1800,
       excludePointer: incomingPointer,
     );
     if (staleOverlay.isNotEmpty) {
@@ -643,6 +647,16 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         _lockedMatrixDuringOverlayDrag = null;
         _lockedWhiteboardMatrixDuringOverlayDrag = null;
       }
+      gateDirty = true;
+    }
+
+    if (_isStylusDown &&
+        _activeStrokeNotifier.value == null &&
+        _lastStylusTouchSeenMs > 0 &&
+        (nowMs - _lastStylusTouchSeenMs) >= 1200) {
+      _isStylusDown = false;
+      _isDrawingPointerDown = false;
+      _syncStylusDrawingState();
       gateDirty = true;
     }
 
@@ -664,7 +678,13 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   }
 
   void _markStylusHoverActive() {
-    _lastStylusHoverAt = DateTime.now();
+    final now = DateTime.now();
+    _lastStylusHoverAt = now;
+    final int nowMs = now.millisecondsSinceEpoch;
+    if ((nowMs - _lastHoverBusyPingMs) >= 500) {
+      _lastHoverBusyPingMs = nowMs;
+      _appStateRef.notifyStylusActivity();
+    }
     if (!_isStylusHovering) {
       _isStylusHovering = true;
       _bumpViewportGate();
@@ -1405,10 +1425,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         updatedPage.id,
         bumpBaseLayer: !appendOnlyStroke,
       );
-      await _appStateRef.updatePage(
-        _activeNotebookId,
-        updatedPage,
-        notify: false,
+      unawaited(
+        _appStateRef.updatePage(
+          _activeNotebookId,
+          updatedPage,
+          notify: false,
+        ),
       );
       final n = _strokeVersionNotifierForPage(updatedPage.id);
       n.value = n.value + 1;
@@ -2310,6 +2332,12 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         event.kind == PointerDeviceKind.invertedStylus) {
       _palmFilter.notifyStylusActivity();
       _activeDrawingPageIdNotifier.value = page.id;
+      if (_isStylusDown && _activeStrokeNotifier.value == null) {
+        _isStylusDown = false;
+        _isDrawingPointerDown = false;
+        _syncStylusDrawingState();
+        _bumpViewportGate();
+      }
     }
   }
 
@@ -2326,6 +2354,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         event.kind == PointerDeviceKind.invertedStylus;
     bool gateChanged = false;
     if (isStylusEvent) {
+      _lastStylusTouchSeenMs = DateTime.now().millisecondsSinceEpoch;
       _palmFilter.notifyStylusActivity();
       if (!_isStylusDown) {
         _isStylusDown = true;
@@ -2632,6 +2661,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
   void _handlePointerMove(PointerMoveEvent event, NotePage page) {
     final bool isStylusEvent = event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus;
+    if (isStylusEvent) {
+      _lastStylusTouchSeenMs = DateTime.now().millisecondsSinceEpoch;
+    }
     if (_lassoLongPressPointer == event.pointer &&
         _lassoLongPressGlobalPos != null &&
         (event.position - _lassoLongPressGlobalPos!).distance > 10.0) {
@@ -2884,7 +2916,6 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
     final live = _activeStrokeNotifier.value;
     _shapeSnappedLive = false;
     if (live != null) {
-      _activeStrokeNotifier.value = null;
       final appState = _appStateRef;
 
       // Check Scribble-to-Erase (rapid zig-zag over existing strokes)
@@ -2897,6 +2928,7 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
           live.points,
         );
         if (hitIds.isNotEmpty) {
+          _activeStrokeNotifier.value = null;
           final remaining =
               latestPage.strokes.where((s) => !hitIds.contains(s.id)).toList();
           _commitPage(
@@ -2951,7 +2983,9 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
         fastInkCommit: true,
         appendOnlyStroke: true,
       );
+      _activeStrokeNotifier.value = null;
     } else {
+      _activeStrokeNotifier.value = null;
       _liveStrokePoints.clear();
     }
   }
@@ -7476,6 +7510,8 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                     final bool isStylus = e.kind == PointerDeviceKind.stylus ||
                         e.kind == PointerDeviceKind.invertedStylus;
                     if (isStylus) {
+                      _lastStylusTouchSeenMs =
+                          DateTime.now().millisecondsSinceEpoch;
                       if (_stylusPanMode) {
                         _smartScrollTracker.start(e.timeStamp.inMicroseconds);
                       } else {
@@ -10009,11 +10045,11 @@ class _NoteEditorScreenState extends State<NoteEditorScreen>
                           _playingAudioId == null &&
                           !isLassoOwner &&
                           erasingNotifier.value == null &&
-                          livePage.strokes.length >= 24;
+                          livePage.strokes.length >= 48;
                       int splitIdx = 0;
                       if (canSplitBatches) {
                         final int candidate =
-                            (livePage.strokes.length ~/ 24) * 24;
+                            (livePage.strokes.length ~/ 48) * 48;
                         if (candidate > 0) {
                           int maxNonStrokeZ = -0x3fffffff;
                           for (final img in livePage.imageElements) {
