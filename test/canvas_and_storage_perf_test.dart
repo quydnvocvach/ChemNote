@@ -477,7 +477,7 @@ void main() {
         pointer: 102,
         kind: PointerDeviceKind.touch,
         position: Offset(220, 320),
-        radiusMajor: 55.0,
+        radiusMajor: 80.0,
         size: 1.0,
       );
       const normalFinger = PointerDownEvent(
@@ -2319,8 +2319,9 @@ void main() {
       );
       await storage.flushNotebookWrites();
 
+      final rootDir = await storage.getRootDirectory();
       final nbFile = File(
-        '${baseDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${nb.id}.json',
+        '${rootDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${nb.id}.json',
       );
       expect(await nbFile.exists(), isTrue);
       final beforeModified = await nbFile.lastModified();
@@ -2341,7 +2342,7 @@ void main() {
       expect(await nbFile.lastModified(), beforeModified);
       expect(await nbFile.readAsBytes(), beforeBytes);
       final sidecarFile = File(
-        '${baseDir.path}${Platform.pathSeparator}viewport_states.json',
+        '${rootDir.path}${Platform.pathSeparator}viewport_states.json',
       );
       expect(await sidecarFile.exists(), isTrue);
 
