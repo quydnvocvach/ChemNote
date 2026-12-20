@@ -277,5 +277,95 @@ void main() {
       expect(erased, contains('stroke-hit'));
       expect(erased, isNot(contains('stroke-miss')));
     });
+
+    test('v3.16.7 scribble filter rejects cursive th/m handwriting and single-point neighbor grazes', () {
+      // Cursive Vietnamese "th" and "m"-like vertical loops progressing left-to-right
+      final cursiveTh = <StrokePoint>[
+        const StrokePoint(x: 100, y: 120, pressure: 0.5, timestamp: 0),
+        const StrokePoint(x: 114, y: 78, pressure: 0.5, timestamp: 16),
+        const StrokePoint(x: 124, y: 122, pressure: 0.5, timestamp: 32),
+        const StrokePoint(x: 148, y: 72, pressure: 0.5, timestamp: 48),
+        const StrokePoint(x: 156, y: 122, pressure: 0.5, timestamp: 64),
+        const StrokePoint(x: 176, y: 94, pressure: 0.5, timestamp: 80),
+        const StrokePoint(x: 192, y: 122, pressure: 0.5, timestamp: 96),
+        const StrokePoint(x: 208, y: 114, pressure: 0.5, timestamp: 112),
+      ];
+      final cursiveM = <StrokePoint>[
+        const StrokePoint(x: 100, y: 120, pressure: 0.5, timestamp: 0),
+        const StrokePoint(x: 110, y: 96, pressure: 0.5, timestamp: 16),
+        const StrokePoint(x: 118, y: 122, pressure: 0.5, timestamp: 32),
+        const StrokePoint(x: 130, y: 96, pressure: 0.5, timestamp: 48),
+        const StrokePoint(x: 138, y: 122, pressure: 0.5, timestamp: 64),
+        const StrokePoint(x: 150, y: 96, pressure: 0.5, timestamp: 80),
+        const StrokePoint(x: 158, y: 122, pressure: 0.5, timestamp: 96),
+        const StrokePoint(x: 170, y: 114, pressure: 0.5, timestamp: 112),
+      ];
+      expect(StrokeEngine.isScribbleGesture(cursiveTh), isFalse);
+      expect(StrokeEngine.isScribbleGesture(cursiveM), isFalse);
+
+      // Valid 4-pass scribble covering x: 100..220, y: 95..115
+      final scribble = <StrokePoint>[];
+      int ts = 1000;
+      for (int pass = 0; pass < 4; pass++) {
+        final xStart = (pass % 2 == 0) ? 100.0 : 220.0;
+        final xEnd = (pass % 2 == 0) ? 220.0 : 100.0;
+        final yStart = 95.0 + pass * 5.0;
+        final yEnd = 95.0 + (pass + 1) * 5.0;
+        final firstStep = pass == 0 ? 0 : 1;
+        for (int s = firstStep; s <= 4; s++) {
+          final t = s / 4.0;
+          scribble.add(StrokePoint(
+            x: xStart + (xEnd - xStart) * t,
+            y: yStart + (yEnd - yStart) * t,
+            pressure: 0.6,
+            timestamp: ts,
+          ));
+          ts += 10;
+        }
+      }
+      expect(StrokeEngine.isScribbleGesture(scribble), isTrue);
+
+      // Crossed stroke (crossed by all passes) -> erased
+      const crossedStroke = Stroke(
+        id: 'crossed',
+        toolType: ToolType.fountainPen,
+        colorValue: 0xFF111827,
+        width: 2.0,
+        points: [
+          StrokePoint(x: 155, y: 88),
+          StrokePoint(x: 165, y: 120),
+        ],
+      );
+      // Neighbor stroke grazed at 10-12px outside the scribble band -> preserved
+      const neighborAbove = Stroke(
+        id: 'neighbor-above',
+        toolType: ToolType.fountainPen,
+        colorValue: 0xFF111827,
+        width: 2.0,
+        points: [
+          StrokePoint(x: 110, y: 83),
+          StrokePoint(x: 210, y: 83),
+        ],
+      );
+      // Tiny Vietnamese accent mark inside core bounds -> erased
+      const tinyAccent = Stroke(
+        id: 'accent',
+        toolType: ToolType.fountainPen,
+        colorValue: 0xFF111827,
+        width: 2.0,
+        points: [
+          StrokePoint(x: 148, y: 102),
+          StrokePoint(x: 154, y: 106),
+        ],
+      );
+
+      final erased = StrokeEngine.detectScribbleToErase(
+        const [crossedStroke, neighborAbove, tinyAccent],
+        scribble,
+      );
+      expect(erased, contains('crossed'));
+      expect(erased, contains('accent'));
+      expect(erased, isNot(contains('neighbor-above')));
+    });
   });
 }

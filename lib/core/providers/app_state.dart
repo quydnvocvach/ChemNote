@@ -2279,6 +2279,54 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  final Set<String> _pendingDeferredSyncMetaIds = <String>{};
+  Timer? _deferredSyncMetaTimer;
+  bool _hasDeferredSyncNotify = false;
+
+  void _scheduleDeferredSyncMetadataFlush({
+    Duration delay = const Duration(milliseconds: 2000),
+  }) {
+    _deferredSyncMetaTimer?.cancel();
+    _deferredSyncMetaTimer = Timer(delay, () {
+      if (isUserWritingBusy) {
+        _scheduleDeferredSyncMetadataFlush(
+          delay: const Duration(milliseconds: 2000),
+        );
+        return;
+      }
+      _deferredSyncMetaTimer = null;
+      final ids = Set<String>.from(_pendingDeferredSyncMetaIds);
+      _pendingDeferredSyncMetaIds.clear();
+      for (final id in ids) {
+        final live = getNotebookById(id);
+        if (live != null) {
+          unawaited(_storage.saveNotebookMetadataOnly(live));
+        }
+      }
+      if (_hasDeferredSyncNotify) {
+        _hasDeferredSyncNotify = false;
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<void> _drainDeferredSyncMetadata() async {
+    _deferredSyncMetaTimer?.cancel();
+    _deferredSyncMetaTimer = null;
+    final ids = Set<String>.from(_pendingDeferredSyncMetaIds);
+    _pendingDeferredSyncMetaIds.clear();
+    for (final id in ids) {
+      final live = getNotebookById(id);
+      if (live != null) {
+        await _storage.saveNotebookMetadataOnly(live);
+      }
+    }
+    if (_hasDeferredSyncNotify) {
+      _hasDeferredSyncNotify = false;
+      notifyListeners();
+    }
+  }
+
   Future<void> updateNotebookSyncStatus(
     String notebookId,
     SyncStatus status, {
@@ -2297,14 +2345,25 @@ class AppState extends ChangeNotifier {
     if (_pendingSaveNotebooks.containsKey(notebookId)) {
       _pendingSaveNotebooks[notebookId] = updated;
     }
+    final bool busy = isUserWritingBusy;
     final bool skipDiskWrite = status == SyncStatus.syncing &&
         driveFileId == null &&
         drivePdfFileId == null;
     if (!skipDiskWrite) {
-      await _storage.saveNotebookMetadataOnly(updated);
+      if (busy) {
+        _pendingDeferredSyncMetaIds.add(notebookId);
+        _scheduleDeferredSyncMetadataFlush();
+      } else {
+        await _storage.saveNotebookMetadataOnly(updated);
+      }
     }
     _bumpLibraryRevision();
-    notifyListeners();
+    if (busy) {
+      _hasDeferredSyncNotify = true;
+      _scheduleDeferredSyncMetadataFlush();
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<NotePage?> addPage(
@@ -2522,6 +2581,7 @@ class AppState extends ChangeNotifier {
     bool onlyEdited = false,
     bool checkpoint = false,
   }) async {
+    await _drainDeferredSyncMetadata();
     if (!onlyEdited) {
       for (final timer in _pendingSaveTimers.values) {
         timer.cancel();
@@ -2651,6 +2711,10 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _deferredSyncMetaTimer?.cancel();
+    _deferredSyncMetaTimer = null;
+    _pendingDeferredSyncMetaIds.clear();
+    _hasDeferredSyncNotify = false;
     for (final timer in _pendingSaveTimers.values) {
       timer.cancel();
     }

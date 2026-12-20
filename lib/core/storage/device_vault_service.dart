@@ -10,9 +10,7 @@ import '../models/folder.dart';
 import '../models/note_page.dart';
 import '../models/notebook.dart';
 import '../services/hardware_service.dart';
-
-String _encodeVaultNotebookJson(Notebook notebook) =>
-    jsonEncode(notebook.toJson());
+import 'notebook_json_serializer.dart';
 
 Notebook? _decodeVaultNotebookJson(String raw) {
   try {
@@ -351,12 +349,17 @@ class DeviceVaultService {
       nextCover = await _mirrorMediaPath(nextCover, localRoot, vaultDir);
     }
 
+    bool anyPageChanged = false;
     final rewrittenPages = <NotePage>[];
     for (final page in notebook.pages) {
+      bool pageChanged = false;
       String? nextPdf = page.pdfBackgroundPath;
       if (nextPdf != null && nextPdf.trim().isNotEmpty) {
         final origPdf = nextPdf.trim();
         nextPdf = await _mirrorMediaPath(origPdf, localRoot, vaultDir);
+        if (nextPdf != page.pdfBackgroundPath) {
+          pageChanged = true;
+        }
         // Sao lưu thêm ảnh thumbnail phụ `.thumb.png` nếu có.
         if (!origPdf.startsWith(_vaultSchemePrefix)) {
           final thumbFile = File('$origPdf.thumb.png');
@@ -368,48 +371,81 @@ class DeviceVaultService {
 
       List<ImageElement> nextImages = page.imageElements;
       if (page.imageElements.isNotEmpty) {
-        nextImages = <ImageElement>[];
+        bool listChanged = false;
+        final updated = <ImageElement>[];
         for (final img in page.imageElements) {
           final mirrored =
               await _mirrorMediaPath(img.filePath, localRoot, vaultDir);
-          nextImages.add(
-            mirrored == img.filePath ? img : img.copyWith(filePath: mirrored),
-          );
+          if (mirrored != img.filePath) {
+            listChanged = true;
+            updated.add(img.copyWith(filePath: mirrored));
+          } else {
+            updated.add(img);
+          }
+        }
+        if (listChanged) {
+          nextImages = updated;
+          pageChanged = true;
         }
       }
 
       List<AudioRecording> nextAudios = page.audioRecordings;
       if (page.audioRecordings.isNotEmpty) {
-        nextAudios = <AudioRecording>[];
+        bool listChanged = false;
+        final updated = <AudioRecording>[];
         for (final rec in page.audioRecordings) {
           final mirrored =
               await _mirrorMediaPath(rec.filePath, localRoot, vaultDir);
-          nextAudios.add(
-            mirrored == rec.filePath ? rec : rec.copyWith(filePath: mirrored),
-          );
+          if (mirrored != rec.filePath) {
+            listChanged = true;
+            updated.add(rec.copyWith(filePath: mirrored));
+          } else {
+            updated.add(rec);
+          }
+        }
+        if (listChanged) {
+          nextAudios = updated;
+          pageChanged = true;
         }
       }
 
       List<AttachmentElement> nextAttachments = page.attachmentElements;
       if (page.attachmentElements.isNotEmpty) {
-        nextAttachments = <AttachmentElement>[];
+        bool listChanged = false;
+        final updated = <AttachmentElement>[];
         for (final att in page.attachmentElements) {
           final mirrored =
               await _mirrorMediaPath(att.filePath, localRoot, vaultDir);
-          nextAttachments.add(
-            mirrored == att.filePath ? att : att.copyWith(filePath: mirrored),
-          );
+          if (mirrored != att.filePath) {
+            listChanged = true;
+            updated.add(att.copyWith(filePath: mirrored));
+          } else {
+            updated.add(att);
+          }
+        }
+        if (listChanged) {
+          nextAttachments = updated;
+          pageChanged = true;
         }
       }
 
-      rewrittenPages.add(
-        page.copyWith(
-          pdfBackgroundPath: nextPdf,
-          imageElements: nextImages,
-          audioRecordings: nextAudios,
-          attachmentElements: nextAttachments,
-        ),
-      );
+      if (!pageChanged) {
+        rewrittenPages.add(page);
+      } else {
+        anyPageChanged = true;
+        rewrittenPages.add(
+          page.copyWith(
+            pdfBackgroundPath: nextPdf,
+            imageElements: nextImages,
+            audioRecordings: nextAudios,
+            attachmentElements: nextAttachments,
+          ),
+        );
+      }
+    }
+
+    if (!anyPageChanged && nextCover == notebook.customCoverImagePath) {
+      return notebook;
     }
 
     return notebook.copyWith(
@@ -548,22 +584,12 @@ class DeviceVaultService {
           localRoot,
           vaultDir,
         );
-        int totalStrokes = 0;
-        for (final p in portable.pages) {
-          totalStrokes += p.strokes.length;
-        }
-        String encoded;
-        if (!kIsWeb && (portable.pages.length >= 2 || totalStrokes >= 40)) {
-          try {
-            encoded =
-                await Isolate.run(() => _encodeVaultNotebookJson(portable));
-          } catch (_) {
-            encoded = _encodeVaultNotebookJson(portable);
-          }
-        } else {
-          encoded = _encodeVaultNotebookJson(portable);
-        }
-        await _atomicWriteString(target, encoded);
+        await NotebookJsonSerializer.writeNotebookAtomic(
+          target,
+          portable,
+          flush: true,
+          tmpSeq: ++_tmpSeq,
+        );
         _lastMirroredUpdatedAt[notebook.id] = notebook.updatedAt;
       } catch (e) {
         debugPrint(

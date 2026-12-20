@@ -32,8 +32,6 @@ import android.speech.tts.TextToSpeech
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.Surface
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -994,41 +992,6 @@ class MainActivity : FlutterActivity() {
         if (changed) {
             window.attributes = params
         }
-        applySurfaceFrameRate(targetHz)
-    }
-
-    private fun applySurfaceFrameRate(targetHz: Float) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val decor = window?.decorView ?: return
-        val flutterView = findFlutterView(decor) ?: return
-        val surfaceView = findSurfaceViewRecursive(flutterView) ?: return
-        val surface = surfaceView.holder?.surface ?: return
-        if (!surface.isValid) return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                surface.setFrameRate(
-                    targetHz,
-                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                )
-            } else {
-                surface.setFrameRate(
-                    targetHz,
-                    Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                )
-            }
-        }
-    }
-
-    private fun findSurfaceViewRecursive(view: View): SurfaceView? {
-        if (view is SurfaceView) return view
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                val found = findSurfaceViewRecursive(view.getChildAt(i))
-                if (found != null) return found
-            }
-        }
-        return null
     }
 
     /**

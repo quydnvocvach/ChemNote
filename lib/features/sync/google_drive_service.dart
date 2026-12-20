@@ -7,15 +7,12 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
 import '../../core/models/notebook.dart';
+import '../../core/storage/notebook_json_serializer.dart';
 import 'google_auth_service.dart';
 
 Notebook _decodeDownloadedNotebookBytes(Uint8List bytes) {
   final jsonMap = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
   return Notebook.fromJson(jsonMap);
-}
-
-Uint8List _encodeNotebookUploadBytes(Notebook notebook) {
-  return Uint8List.fromList(utf8.encode(jsonEncode(notebook.toJson())));
 }
 
 /// Siêu dữ liệu của một tệp sổ tay `.chemnote.json` lưu trên Google Drive.
@@ -639,21 +636,8 @@ class GoogleDriveService {
     };
 
     final notebookToUpload = notebook.copyWith(syncStatus: SyncStatus.synced);
-    final bool shouldOffloadEncode = !kIsWeb &&
-        (notebookToUpload.pages.length >= 2 ||
-            notebookToUpload.pages.any((p) => p.strokes.length >= 30));
-    Uint8List contentBytes;
-    if (shouldOffloadEncode) {
-      try {
-        contentBytes = await Isolate.run(
-          () => _encodeNotebookUploadBytes(notebookToUpload),
-        );
-      } catch (_) {
-        contentBytes = _encodeNotebookUploadBytes(notebookToUpload);
-      }
-    } else {
-      contentBytes = _encodeNotebookUploadBytes(notebookToUpload);
-    }
+    final Uint8List contentBytes =
+        await NotebookJsonSerializer.encodeNotebookUtf8Bytes(notebookToUpload);
 
     return _multipartUploadBytes(
       metadata: metadata,

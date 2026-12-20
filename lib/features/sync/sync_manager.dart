@@ -591,9 +591,14 @@ class SyncManager extends ChangeNotifier {
         foregroundSyncMinutes > 0) {
       _debounceTimer?.cancel();
       _debounceTimer = Timer(debounceDuration, () {
-        if (canAutoSyncOnCurrentNetwork) {
-          unawaited(syncNow());
+        if (!canAutoSyncOnCurrentNetwork) return;
+        if (_appState?.isUserWritingBusy == true) {
+          _retryAfterStylusTimer?.cancel();
+          _retryAfterStylusTimer =
+              Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+          return;
         }
+        unawaited(syncNow());
       });
     }
     notifyListeners();
@@ -1031,6 +1036,17 @@ class SyncManager extends ChangeNotifier {
       final shouldExportPdf = autoExportPdfOnSync &&
           (isManualSync || notebook.pages.length <= maxBackgroundPdfPages);
       if (shouldExportPdf) {
+        if (!isManualSync && _appState?.isUserWritingBusy == true) {
+          _pendingUploadIds.add(notebook.id);
+          _retryAfterStylusTimer?.cancel();
+          _retryAfterStylusTimer =
+              Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+          await _appState?.updateNotebookSyncStatus(
+            notebook.id,
+            SyncStatus.pendingUpload,
+          );
+          return;
+        }
         try {
           final pdfBytes =
               await _pdfExportService.buildNotebookPdfBytes(notebook);
@@ -1056,6 +1072,18 @@ class SyncManager extends ChangeNotifier {
 
       if (_pendingDeleteNotebookIds.contains(notebook.id)) {
         _addLog('Đã hủy tải lên JSON "${notebook.title}" vì ghi chú đã bị xóa.');
+        return;
+      }
+
+      if (!isManualSync && _appState?.isUserWritingBusy == true) {
+        _pendingUploadIds.add(notebook.id);
+        _retryAfterStylusTimer?.cancel();
+        _retryAfterStylusTimer =
+            Timer(const Duration(seconds: 10), _runScheduledForegroundSync);
+        await _appState?.updateNotebookSyncStatus(
+          notebook.id,
+          SyncStatus.pendingUpload,
+        );
         return;
       }
 

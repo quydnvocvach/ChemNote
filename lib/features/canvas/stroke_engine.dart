@@ -636,10 +636,10 @@ class StrokeEngine {
     final diag = math.sqrt(
       bounds.width * bounds.width + bounds.height * bounds.height,
     );
-    if (diag < 18.0) return false;
+    if (diag < 24.0) return false;
 
     final totalLen = _polylineLength(rawPoints);
-    if (totalLen < diag * 1.85) return false;
+    if (totalLen < diag * 2.55) return false;
 
     final simplified = _douglasPeucker(
       rawPoints,
@@ -647,9 +647,11 @@ class StrokeEngine {
     );
     if (simplified.length < 5) return false;
 
-    // cos(130 deg) ≈ -0.6428 -> use -0.65
-    const double minReversalCos = -0.65;
+    // cos(141 deg) ≈ -0.777 -> use -0.78 so cursive loops (th/nh/m/w) never false-trigger
+    const double minReversalCos = -0.78;
     int sharpReversals = 0;
+    double reversalLegSum = 0.0;
+    int reversalLegCount = 0;
     for (int i = 1; i < simplified.length - 1; i++) {
       final a = simplified[i - 1];
       final b = simplified[i];
@@ -660,14 +662,18 @@ class StrokeEngine {
       final v2y = c.y - b.y;
       final l1 = math.sqrt(v1x * v1x + v1y * v1y);
       final l2 = math.sqrt(v2x * v2x + v2y * v2y);
-      if (l1 < 16.0 || l2 < 16.0) continue;
+      if (l1 < 22.0 || l2 < 22.0) continue;
       final cosAngle = ((v1x * v2x + v1y * v2y) / (l1 * l2)).clamp(-1.0, 1.0);
       if (cosAngle < minReversalCos) {
         sharpReversals++;
+        reversalLegSum += l1 + l2;
+        reversalLegCount += 2;
       }
     }
 
-    return sharpReversals >= 3;
+    if (sharpReversals < 3 || reversalLegCount == 0) return false;
+    final double meanLegLen = reversalLegSum / reversalLegCount;
+    return meanLegLen >= diag * 0.45;
   }
 
   /// Alias for [isScribbleGesture] returning the intersected stroke IDs when
@@ -686,7 +692,14 @@ class StrokeEngine {
     List<StrokePoint> scribblePoints,
   ) {
     if (scribblePoints.isEmpty || strokes.isEmpty) return const {};
-    final scribbleBounds = _boundingBox(scribblePoints).inflate(12.0);
+    final rawBounds = _boundingBox(scribblePoints);
+    final scribbleBounds = rawBounds.inflate(7.0);
+    final coreBounds = rawBounds.inflate(4.0);
+    final cumDist = List<double>.filled(scribblePoints.length, 0.0);
+    for (int i = 1; i < scribblePoints.length; i++) {
+      cumDist[i] =
+          cumDist[i - 1] + _dist(scribblePoints[i - 1], scribblePoints[i]);
+    }
     final hitIds = <String>{};
 
     for (final stroke in strokes) {
@@ -694,12 +707,38 @@ class StrokeEngine {
       final sBounds = _boundingBox(stroke.points);
       if (!scribbleBounds.overlaps(sBounds)) continue;
 
-      // Check actual proximity between scribble points and stroke
-      for (int i = 0; i < scribblePoints.length; i += 2) {
+      final bool isTinyDiacritic =
+          sBounds.width <= 12.0 && sBounds.height <= 12.0;
+      if (isTinyDiacritic) {
+        if (!coreBounds.overlaps(sBounds)) continue;
+        for (int i = 0; i < scribblePoints.length; i++) {
+          final pt = Offset(scribblePoints[i].x, scribblePoints[i].y);
+          if (hitTestStroke(stroke, pt, tolerance: 8.0)) {
+            hitIds.add(stroke.id);
+            break;
+          }
+        }
+        continue;
+      }
+
+      int distinctHits = 0;
+      int lastHitIdx = -100;
+      double lastHitDist = -100.0;
+      for (int i = 0; i < scribblePoints.length; i++) {
         final pt = Offset(scribblePoints[i].x, scribblePoints[i].y);
-        if (hitTestStroke(stroke, pt, tolerance: 14.0)) {
-          hitIds.add(stroke.id);
-          break;
+        if (hitTestStroke(stroke, pt, tolerance: 8.0)) {
+          if (distinctHits == 0 ||
+              ((i - lastHitIdx) >= 2 &&
+                  (scribblePoints.length <= 20 ||
+                      (cumDist[i] - lastHitDist) >= 18.0))) {
+            distinctHits++;
+            lastHitIdx = i;
+            lastHitDist = cumDist[i];
+            if (distinctHits >= 2) {
+              hitIds.add(stroke.id);
+              break;
+            }
+          }
         }
       }
     }

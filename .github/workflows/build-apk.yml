@@ -176,23 +176,20 @@ jobs:
           path: ChemNote-MatePad-11.5s-release.apk
           if-no-files-found: error
 
-      - name: Publish Release v3.16.6 with APK
+      - name: Publish Release v3.16.7 with APK
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.16.6
-          name: "ChemNote Pro v3.16.6 (Tầng 1: Vuốt tay nhạy 100%, Sidecar lưu vị trí cuộn, Tối ưu 144Hz HarmonyOS & GPU Maleoon)"
+          tag_name: v3.16.7
+          name: "ChemNote Pro v3.16.7 (Sửa delay nét bút ~1s & chống xóa nhầm chữ khi viết tay)"
           body: |
-            ### ChemNote Pro v3.16.6 (Tầng 1)
-            - **Sửa dứt điểm lỗi lâu lâu vuốt tay không ăn / bị khóa cảm ứng:**
-              - Không còn nuốt thao tác vuốt tay chỉ vì M-Pencil 3 hover lơ lửng (`MainActivity.kt` chỉ chặn khi bút đang chạm/cooldown ngắn); sửa lỗi `pointerId=0` khi kết thúc luồng bút tổng hợp bằng `dispatchSynthesizedStylusEnd` giữ nguyên `pointerId` & `TOOL_TYPE_STYLUS`.
-              - Thêm `MouseRegion.onExit` phía Dart để xóa trạng thái hover tức thì, không hủy/giật ngược cú vuốt đang chạy khi bút lướt hover ngang, nâng ngưỡng `radiusMajor` từ `45` lên `68` cho ngón cái đặt bẹt trên MatePad 11.5"S, và tự gỡ kẹt cả `_isStylusDown` lẫn `_isOverlayDragging`.
-            - **Loại bỏ khựng đồng thời khi cuộn & viết do ghi JSON nguyên khối:**
-              - Tách vị trí trang/cuộn/zoom ra file sidecar siêu nhỏ `viewport_states.json` (<1KB) — dừng lướt không bao giờ sao chép/ghi lại cả file JSON sổ tay!
-              - Chặn `InteractiveViewer.onInteractionEnd` lưu khi đang fling/chạm bút, mở rộng `isUserWritingBusy` cho thao tác cuộn tay/fling, sửa ghi lặp 2×–5× trong `_persistPendingNotebook`, không rút ngắn debounce `2800ms`, bỏ ghi JSON đĩa cho trạng thái tạm `SyncStatus.syncing`, cache thư mục Vault 30s & `.nomedia`, và hoãn Drive upload khi đang thao tác.
-            - **Tối ưu GPU Maleoon 910 (Impeller GLES), VRAM PDF & HarmonyOS Smart Refresh Rate:**
-              - Bổ sung `Surface.setFrameRate` (Android 11+/HarmonyOS) + áp lại trong `onWindowFocusChanged(true)` và giới hạn dồn mẫu `dispatchUnrolledStylusMove` khi rớt khung.
-              - Tắt `allowUpscaling` khi decode PDF (`targetWidth: 1600`), sửa LRU khớp giới hạn (`_pdfPreloadRadius = 3`, giữ `±4 <= 10`), hàng đợi tối đa `2` luồng decode PDF & tạm hoãn khi đang fling, gắn `didHaveMemoryPressure()`, và tách `_pdfMediaNotifierForPage` khỏi Layer 1A.
-              - Bỏ `BoxShadow` blur ngoài trang và `MaskFilter.blur` của bút chì để giảm tải render pass cho Maleoon 910.
+            ### ChemNote Pro v3.16.7
+            - **Khắc phục lỗi nét bút bị delay bất thường (~1s) & tần suất cao hơn:**
+              - Thay thế mã hóa JSON nguyên khối toàn bộ sổ tay bằng `NotebookJsonSerializer` cache UTF-8 theo từng trang (`Expando<Uint8List>`) và stream trực tiếp ra file `.tmp` / rename (`RandomAccessFile`) cho `LocalStorageService`, `DeviceVaultService` (giữ nguyên tham chiếu `NotePage` chưa sửa), và `GoogleDriveService.uploadNotebook` — loại bỏ copy toàn bộ graph sang isolate và GC giật khựng.
+              - Đóng kín lỗ hổng nền: `SyncManager._debounceTimer` và các bước xuất PDF / upload JSON giữa chừng đều kiểm tra `isUserWritingBusy` để hoãn khi đang viết; `AppState.updateNotebookSyncStatus` hoãn ghi đĩa metadata & `notifyListeners()` khi đang viết/cuộn rồi flush an toàn qua `flushPendingSaves()`.
+              - Gỡ lệnh `Surface.setFrameRate(144f)` trực tiếp trên EGL `Surface` của `FlutterSurfaceView` để tránh xung đột với cơ chế Tần số quét thích ứng (Smart Refresh Rate) của HarmonyOS.
+            - **Khắc phục lỗi đang viết chữ (như `th`) bị xóa nhầm chữ xung quanh (`nhờ`, `đ`):**
+              - Siết chặt bộ nhận diện gạch xóa nhanh (`isScribbleGesture`): nâng `diag >= 24`, `totalLen >= 2.55 * diag`, góc đảo chiều >141° (`cos < -0.78`), đoạn gạch >=22px và chiều dài trung bình >= `0.45 * diag` để nét chữ nối tiếng Việt không bao giờ kích hoạt nhầm.
+              - Siết chặt vùng giao cắt (`findStrokesIntersectedByScribble`): thu hẹp `inflate` từ `12px` xuống `7px`, `tolerance` từ `14px` xuống `8px`, và yêu cầu ít nhất `2` lần cắt tách biệt cho nét chữ thường (>12px) mà vẫn xóa sạch dấu thanh/dấu chấm nằm trong lõi vùng gạch.
           files: ChemNote-MatePad-11.5s-release.apk
           make_latest: true

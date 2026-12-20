@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -9,6 +10,7 @@ import 'package:chemnote/core/models/notebook.dart';
 import 'package:chemnote/core/providers/app_state.dart';
 import 'package:chemnote/core/storage/device_vault_service.dart';
 import 'package:chemnote/core/storage/local_storage_service.dart';
+import 'package:chemnote/core/storage/notebook_json_serializer.dart';
 import 'package:chemnote/features/calculator/casio_math_engine.dart';
 import 'package:chemnote/features/canvas/canvas_painter.dart';
 import 'package:chemnote/features/canvas/image_transform_utils.dart';
@@ -2380,6 +2382,140 @@ void main() {
       );
       expect(PalmRejectionFilter.isLikelyPalmTouch(thumbDown), isFalse);
       expect(PalmRejectionFilter.isLikelyPalmTouch(palmDown), isTrue);
+    });
+
+    test('v3.16.7 per-page cached JSON serializer round-trips, Vault mirrors, and sync metadata defers while busy', () async {
+      final baseDir = await Directory.systemTemp.createTemp('chemnote_v3167_');
+      final vaultDir = await Directory.systemTemp.createTemp('chemnote_v3167_vault_');
+      addTearDown(() async {
+        if (await baseDir.exists()) {
+          await baseDir.delete(recursive: true);
+        }
+        if (await vaultDir.exists()) {
+          await vaultDir.delete(recursive: true);
+        }
+      });
+
+      final now = DateTime.utc(2026, 12, 20, 12, 0);
+      final p1 = NotePage(
+        id: 'p1',
+        index: 0,
+        title: 'Trang 1',
+        updatedAt: now,
+        strokes: const [
+          Stroke(
+            id: 's1',
+            toolType: ToolType.fountainPen,
+            colorValue: 0xFF1D4ED8,
+            width: 2.4,
+            points: [
+              StrokePoint(x: 10, y: 20, pressure: 0.5, timestamp: 1),
+              StrokePoint(x: 40, y: 50, pressure: 0.7, timestamp: 2),
+            ],
+          ),
+        ],
+      );
+      final p2 = NotePage(
+        id: 'p2',
+        index: 1,
+        title: 'Trang 2',
+        updatedAt: now,
+      );
+      final nb = Notebook(
+        id: 'nb-v3167',
+        title: 'Sổ kiểm tra v3.16.7',
+        pages: [p1, p2],
+        createdAt: now,
+        updatedAt: now,
+        lastPageIndex: 1,
+        lastScrollOffsetX: 12.5,
+        lastScrollOffsetY: 320.0,
+        lastZoomScale: 1.5,
+      );
+
+      final outFile = File('${baseDir.path}${Platform.pathSeparator}stream.json');
+      await NotebookJsonSerializer.writeNotebookAtomic(outFile, nb, flush: true);
+      expect(NotebookJsonSerializer.isPageCached(p1), isTrue);
+      expect(NotebookJsonSerializer.isPageCached(p2), isTrue);
+
+      final encodedBytes = await NotebookJsonSerializer.encodeNotebookUtf8Bytes(nb);
+      final decodedFromBytes = Notebook.fromJson(
+        jsonDecode(utf8.decode(encodedBytes)) as Map<String, dynamic>,
+      );
+      final decodedFromFile = Notebook.fromJson(
+        jsonDecode(await outFile.readAsString()) as Map<String, dynamic>,
+      );
+      expect(decodedFromBytes.id, nb.id);
+      expect(decodedFromBytes.title, nb.title);
+      expect(decodedFromBytes.pages.length, 2);
+      expect(decodedFromBytes.pages.first.strokes.single.id, 's1');
+      expect(decodedFromFile.lastPageIndex, 1);
+      expect(decodedFromFile.lastZoomScale, closeTo(1.5, 1e-6));
+
+      // Editing p2 creates a new uncached page while keeping p1 cached
+      final p2Edited = p2.copyWith(title: 'Trang 2 đã sửa');
+      expect(NotebookJsonSerializer.isPageCached(p1), isTrue);
+      expect(NotebookJsonSerializer.isPageCached(p2Edited), isFalse);
+      final nbUpdated = nb.copyWith(pages: [p1, p2Edited]);
+      await NotebookJsonSerializer.writeNotebookAtomic(
+        outFile,
+        nbUpdated,
+        flush: true,
+        tmpSeq: 1,
+      );
+      expect(NotebookJsonSerializer.isPageCached(p2Edited), isTrue);
+      final decodedUpdated = Notebook.fromJson(
+        jsonDecode(await outFile.readAsString()) as Map<String, dynamic>,
+      );
+      expect(decodedUpdated.pages[1].title, 'Trang 2 đã sửa');
+
+      // DeviceVaultService.mirrorNotebook writes valid JSON using cached pages
+      final vault = DeviceVaultService(overrideVaultDir: vaultDir);
+      await vault.mirrorNotebook(nbUpdated, baseDir, force: true);
+      final mirroredFile = File(
+        '${vaultDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${nb.id}.json',
+      );
+      expect(await mirroredFile.exists(), isTrue);
+      final mirroredDecoded = Notebook.fromJson(
+        jsonDecode(await mirroredFile.readAsString()) as Map<String, dynamic>,
+      );
+      expect(mirroredDecoded.pages.length, 2);
+      expect(mirroredDecoded.pages[1].title, 'Trang 2 đã sửa');
+
+      // AppState.updateNotebookSyncStatus defers disk write + notify while busy
+      final storage = LocalStorageService(baseDirectory: baseDir);
+      final appState = AppState(storage: storage);
+      addTearDown(appState.dispose);
+      await appState.loadAll();
+      final created = await appState.createNotebook(title: 'Defer Sync Test');
+      await storage.flushNotebookWrites();
+      final rootDir = await storage.getRootDirectory();
+      final createdFile = File(
+        '${rootDir.path}${Platform.pathSeparator}notebooks${Platform.pathSeparator}${created.id}.json',
+      );
+      expect(await createdFile.exists(), isTrue);
+      final beforeMod = await createdFile.lastModified();
+
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      int notifyCount = 0;
+      appState.addListener(() => notifyCount++);
+      appState.setStylusDrawingActive(true);
+      await appState.updateNotebookSyncStatus(
+        created.id,
+        SyncStatus.synced,
+        driveFileId: 'drv-123',
+      );
+      expect(appState.getNotebookById(created.id)!.syncStatus, SyncStatus.synced);
+      expect(appState.getNotebookById(created.id)!.driveFileId, 'drv-123');
+      expect(notifyCount, 0);
+      expect(await createdFile.lastModified(), beforeMod);
+
+      await appState.flushPendingSaves();
+      expect(notifyCount, 1);
+      final reloaded = await LocalStorageService(baseDirectory: baseDir).loadNotebooks();
+      final persisted = reloaded.singleWhere((n) => n.id == created.id);
+      expect(persisted.syncStatus, SyncStatus.synced);
+      expect(persisted.driveFileId, 'drv-123');
     });
   });
 }

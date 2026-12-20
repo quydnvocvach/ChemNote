@@ -15,10 +15,8 @@ import '../models/folder.dart';
 import '../models/note_page.dart';
 import '../models/notebook.dart';
 import 'device_vault_service.dart';
+import 'notebook_json_serializer.dart';
 import 'sqlite_notebook_store.dart';
-
-String _serializeNotebookToJson(Notebook notebook) =>
-    jsonEncode(notebook.toJson());
 
 Notebook? _decodeNotebookFromJsonString(String raw) {
   try {
@@ -1278,24 +1276,12 @@ class LocalStorageService {
 
   Future<void> _writeNotebookJsonFile(Notebook notebook) async {
     final file = await _getNotebookFile(notebook.id);
-    int totalStrokes = 0;
-    for (final page in notebook.pages) {
-      totalStrokes += page.strokes.length;
-    }
-    final String encoded;
-    if (notebook.pages.length <= 2 && totalStrokes < 60) {
-      encoded = _serializeNotebookToJson(notebook);
-    } else {
-      String? isolateEncoded;
-      try {
-        isolateEncoded = await compute(_serializeNotebookToJson, notebook);
-      } catch (_) {
-        // Dự phòng mã hóa trực tiếp nếu compute/isolate lỗi, tuyệt đối không làm mất bản lưu sổ tay.
-        isolateEncoded = null;
-      }
-      encoded = isolateEncoded ?? _serializeNotebookToJson(notebook);
-    }
-    await _atomicWriteString(file, encoded, flush: true);
+    await NotebookJsonSerializer.writeNotebookAtomic(
+      file,
+      notebook,
+      flush: true,
+      tmpSeq: ++_tmpWriteSeq,
+    );
   }
 
   Future<void> saveNotebook(Notebook notebook) {
